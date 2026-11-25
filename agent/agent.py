@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import traceback
+import threading
 from pathlib import Path
 
 import requests
@@ -22,7 +23,7 @@ import requests
 import media
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 REVIEWABLE = {"topic", "script", "narration", "visuals", "scenes", "captions", "render"}
 STEPS = ["analyze", "topic", "script", "narration", "visuals", "scenes", "captions", "audio", "render", "validate"]
 
@@ -33,8 +34,18 @@ class Paused(Exception):
 
 class Api:
     def __init__(self, url: str, token: str):
-        self.url, self.s = url, requests.Session()
-        self.s.headers["Authorization"] = f"Bearer {token}"
+        self.url = url
+        self._headers = {"Authorization": f"Bearer {token}"}
+        self._sessions = threading.local()
+
+    @property
+    def s(self):
+        session = getattr(self._sessions, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.headers.update(self._headers)
+            self._sessions.session = session
+        return session
 
     def call(self, action: str, **kw):
         for attempt in range(5):

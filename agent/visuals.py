@@ -5,11 +5,47 @@ import base64
 import subprocess
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import requests
 
 import media
+
+# Shared resource limits: scene workers never multiply into unbounded FFmpeg jobs.
+_FFMPEG_SLOTS = threading.BoundedSemaphore(2)
+_CACHE_LOCK = threading.RLock()
+_SELECTION_LOCK = threading.RLock()
+_QUERY_LOCKS = {}
+
+class _Recent(list):
+    """Snapshot reads and appends, never a live view during worker publication."""
+    def __getitem__(self, key):
+        with _SELECTION_LOCK:
+            return super().__getitem__(key)
+    def append(self, value):
+        with _SELECTION_LOCK:
+            super().append(value)
+
+def _query_lock(key):
+    with _CACHE_LOCK:
+        return _QUERY_LOCKS.setdefault(key, threading.Lock())
+
+def _run(args):
+    with _FFMPEG_SLOTS:
+        return media.run(args)
+
+def _subprocess(args, **kwargs):
+    kwargs.setdefault("timeout", 90)
+    with _FFMPEG_SLOTS:
+        return subprocess.run(args, **kwargs)
+
+VIDEO_FORMAT = "bv[height>=720][height<=1080][ext=mp4]/bv[height>=720][height<=1080]/b[height>=720][height<=1080]/bv[height>=720]/b[height>=720]"
+
+def _ytdlp(args):
+    from analyzer import _ytdlp as call
+    return call(args, timeout=60 if "--flat-playlist" in args else 90)
 
 
 MASTER_SHORT_CAP = 180  # vídeo-mestre de produções curtas: no máximo 3 min (+tolerância de arredondamento)
@@ -37,7 +73,7 @@ def _gold_rank(src, shots):
     for sh in shots[:120]:
         _, a, b = sh
         try:
-            r = subprocess.run(["ffmpeg", "-hide_banner", "-ss", f"{(a + b) / 2:.2f}", "-i", str(src), "-frames:v", "2", "-vf",
+            r = _subprocess(["ffmpeg", "-hide_banner", "-ss", f"{(a + b) / 2:.2f}", "-i", str(src), "-frames:v", "2", "-vf",
                                 "scale=160:-2,signalstats,metadata=print", "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=8)
             yavg = [float(x) for x in re.findall(r"YAVG=([\d.]+)", r.stderr)] or [60]
             ydif = [float(x) for x in re.findall(r"YDIF=([\d.]+)", r.stderr)] or [0]
@@ -52,9 +88,16 @@ def _gold_rank(src, shots):
 
 
 def _download(url: str, out: Path) -> None:
-    r = requests.get(url, timeout=60)
-    r.raise_for_status()
-    out.write_bytes(r.content)
+    tmp = out.with_name(out.name + ".download")
+    try:
+        with requests.get(url, timeout=(8, 20), stream=True) as r:
+            r.raise_for_status()
+            with tmp.open("wb") as f:
+                for chunk in r.iter_content(1 << 20):
+                    f.write(chunk)
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def local_frames(path: Path, n: int = 4):
@@ -98,7 +141,7 @@ def vision_ok(runner, job, path: Path, sc: dict, prod: dict) -> bool:
             fs = [cv2.resize(f, (256, 144)) for f in (frames + frames * 3)[:4]]
             cv2.imwrite(str(thumb), np.vstack([np.hstack(fs[:2]), np.hstack(fs[2:])]), [cv2.IMWRITE_JPEG_QUALITY, 70])
         else:
-            media.run(["ffmpeg", "-y", "-i", str(path), "-frames:v", "1", "-vf", "scale=384:-2", "-q:v", "6", str(thumb)])
+            _run(["ffmpeg", "-y", "-i", str(path), "-frames:v", "1", "-vf", "scale=384:-2", "-q:v", "6", str(thumb)])
         img = "data:image/jpeg;base64," + base64.b64encode(thumb.read_bytes()).decode()
         q = sc.get("visual_query") or ""
         desc = (f"{sc.get('visual_description') or q} | narração: {(sc.get('narration') or '')[:200]}"
@@ -345,14 +388,16 @@ _YT_CACHE.update({k: v["e"] for k, v in _YT_DISK.items()})
 
 
 def _yt_remember(search: str, entries: list) -> None:
-    _YT_CACHE[search] = entries
-    if not entries:
-        return
     with _YT_LOCK:
+        _YT_CACHE[search] = entries
+        if not entries:
+            return
         _YT_DISK[search] = {"t": _tm.time(), "e": [{k: e.get(k) for k in ("id", "title", "duration")} for e in entries]}
         try:
             _YT_FILE.parent.mkdir(parents=True, exist_ok=True)
-            _YT_FILE.write_text(json.dumps(_YT_DISK), encoding="utf-8")
+            tmp = _YT_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(_YT_DISK), encoding="utf-8")
+            tmp.replace(_YT_FILE)
         except OSError:
             pass
 import re as _re
@@ -372,13 +417,12 @@ _BW_SCORE: dict = {}
 
 def _stream_slice(vid: str, start: float, secs: float, raw: Path) -> bool:
     """Stream Slicing: pega o link direto do vídeo (sem baixar) e o FFmpeg puxa só os segundos da cena."""
-    from analyzer import _ytdlp
     try:
-        urls = _ytdlp(["-g", "-f", "bv*[height>=720][ext=mp4]/bv*[height>=720]", "--no-playlist",
+        urls = _ytdlp(["-g", "-f", VIDEO_FORMAT, "--no-playlist",
                        f"https://www.youtube.com/watch?v={vid}"]).strip().splitlines()
         if not urls or not urls[0].startswith("http"):
             return False
-        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start}", "-i", urls[0],
+        _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start}", "-i", urls[0],
                         "-t", f"{secs:.2f}", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
                         str(raw)], capture_output=True, timeout=25)
         return raw.exists() and raw.stat().st_size > 20000
@@ -387,12 +431,12 @@ def _stream_slice(vid: str, start: float, secs: float, raw: Path) -> bool:
         return False
 
 
-def _best_window(raw: Path, need: float) -> float | None:
+def _best_window(raw: Path, need: float, documentary: bool = False) -> float | None:
     """'Olho' local do V3: assiste o trecho baixado a 4 fps e escolhe a janela com mais ação,
     sem tela preta e sem imagem congelada. Roda no notebook em <1 s, sem IA."""
     import re
     try:
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(raw), "-vf", "fps=4,scale=160:-2,signalstats,metadata=print",
+        r = _subprocess(["ffmpeg", "-hide_banner", "-i", str(raw), "-vf", "fps=4,scale=160:-2,signalstats,metadata=print",
                             "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=60)
     except Exception:
         return None
@@ -400,14 +444,16 @@ def _best_window(raw: Path, need: float) -> float | None:
     ds = [float(x) for x in re.findall(r"signalstats\.YDIF=([\d.]+)", r.stderr)]
     n, win = min(len(ys), len(ds)), max(1, int(need * 4))
     if n < win:
-        return 0.0 if n else None
+        if not n or sum(v < 22 for v in ys[:n]) / n > 0.5:
+            return None
+        return 0.0
     best, best_s = None, -1e9
     for i in range(0, n - win + 1, 2):
         y, d = ys[i:i + win], ds[i:i + win]
         dark = sum(1 for v in y if v < 22) / win
         frozen = sum(1 for v in d if v < 0.4) / win
         cuts = sum(1 for v in d[1:] if v > 35)  # Scene Detect: pico de YDIF = corte de câmera
-        score = sum(min(v, 25) for v in d) / win - 40 * dark - 20 * frozen - 6 * cuts
+        score = sum(min(v, 25) for v in d) / win - 40 * dark - (2 if documentary else 20) * frozen - 6 * cuts
         if score > best_s:
             best, best_s = i / 4.0, score
     _BW_SCORE[str(raw)] = best_s
@@ -417,7 +463,6 @@ def _best_window(raw: Path, need: float) -> float | None:
 def prefetch_youtube_searches(queries: list, workers: int = 4) -> None:
     """Faz as buscas do YouTube de todas as cenas ao mesmo tempo (4 por vez); a cena depois só baixa o trecho."""
     from concurrent.futures import ThreadPoolExecutor
-    from analyzer import _ytdlp
 
     def one(search):
         try:
@@ -432,12 +477,13 @@ def prefetch_youtube_searches(queries: list, workers: int = 4) -> None:
 def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | None:
     """Busca no YouTube priorizando Shorts/clipes curtos (o personagem fica em cena o tempo todo) e baixa só o trecho da cena."""
     import random
-    from analyzer import _ytdlp
     entries = []
     for search in _yt_searches(q):
         try:
-            if search in _YT_CACHE:
-                entries += _YT_CACHE[search]
+            with _YT_LOCK:
+                cached = _YT_CACHE.get(search)
+            if cached is not None:
+                entries += cached
                 continue
             data = json.loads(_ytdlp(["--flat-playlist", "-J", search]))
             entries += data.get("entries") or []
@@ -450,15 +496,17 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
     entries.sort(key=lambda e: (0 if (e.get("duration") or 999) <= 60 else 1 if (e.get("duration") or 180) <= 90 else 2))
     need = _scene_secs(sc)
     names = proper_names(q)
-    entries = [e for e in entries if e.get("id") and e.get("id") not in used
+    entries = [e for e in entries if e.get("id") and e.get("id")
                and not (names and not any(nm in (e.get("title") or "").lower() for nm in names))
                and not BANNED_TITLE.search((e.get("title") or "").lower())]
     from concurrent.futures import ThreadPoolExecutor
 
     def plan(e):
         vid, dur = e.get("id"), e.get("duration")
-        if not vid or vid in used or (dur and (dur < 5 or dur > 1200)):
-            return None
+        with _SELECTION_LOCK:
+            if not vid or vid in used or (dur and (dur < 5 or dur > 1200)):
+                return None
+            used.add(vid)  # reserve before download; other scenes cannot race this candidate
         dur = float(dur or 180)
         if dur <= need + 1:
             start = 0.0
@@ -477,30 +525,40 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
         if full:
             # Clipe curto: baixa inteiro (poucos MB, 2-3 s) e corta local — o YouTube não estrangula.
             try:
-                _ytdlp(["-f", "bv*[height>=720][height<=1080][ext=mp4]/bv*[height>=720][height<=1080]/b[height>=720]",
-                        "--no-playlist", "-o", str(raw), f"https://www.youtube.com/watch?v={vid}"])
+                _ytdlp(["-f", VIDEO_FORMAT,
+                        "--remux-video", "mp4", "--no-playlist", "-o", str(raw), f"https://www.youtube.com/watch?v={vid}"])
             except Exception as ex:
                 return pl, raw, str(ex)[:150], None
         elif not _stream_slice(vid, start, need + extra, raw):
             try:
-                _ytdlp(["-f", "bv*[height>=720][ext=mp4]/bv*[height>=720]/b[height>=720]", "--merge-output-format", "mp4",
+                _ytdlp(["-f", VIDEO_FORMAT, "--merge-output-format", "mp4",
                         "--download-sections", f"*{start}-{start + need + extra}", "--force-keyframes-at-cuts",
-                        "--no-playlist", "-o", str(raw), f"https://www.youtube.com/watch?v={vid}"])
+                        "--remux-video", "mp4", "--no-playlist", "-o", str(raw), f"https://www.youtube.com/watch?v={vid}"])
             except Exception as ex:
                 return pl, raw, str(ex)[:150], None
         if not (raw.exists() and raw.stat().st_size > 20000):
             return pl, raw, "arquivo vazio", None
-        return pl, raw, None, _best_window(raw, need)
+        if not _video_ok(raw):
+            return pl, raw, "vídeo abaixo de 720p ou ilegível", None
+        documentary = bool(re.search(r"(?i)hist[oó]ri|document|arquivo|historic|archive|jornal|retrato", q + " " + (sc.get("narration") or "")))
+        return pl, raw, None, _best_window(raw, need, documentary=documentary)
 
-    plans = [x for x in (plan(e) for e in entries) if x]
-    # Downloads em paralelo: baixa 3 candidatos ao mesmo tempo e fica com a tomada de melhor nota.
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    plans = []
+    for e in entries:
+        candidate = plan(e)
+        if candidate:
+            plans.append(candidate)
+        if len(plans) == 1:
+            break
+    # One candidate per scene; parallelism belongs to the outer scene pool, not nested batches.
+    with ThreadPoolExecutor(max_workers=1) as ex:
         # Uma rodada só (3 candidatos): mais que isso aciona bloqueio do YouTube e trava a Etapa 5.
         for i in range(0, min(len(plans), 3), 3):
             res = list(ex.map(lambda t: fetch(*t), [(pl, i + j) for j, pl in enumerate(plans[i:i + 3])]))
             good = []
             for pl, raw, err, off in res:
-                used.add(pl[1])
+                with _SELECTION_LOCK:
+                    used.add(pl[1])
                 if err:
                     runner.log(job, f"YouTube download {pl[1]}: {err}", "warn", "visuals")
                 elif off is None:
@@ -517,7 +575,7 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
             _, (e, vid, start, _x), raw, off = good[0]
             out.unlink(missing_ok=True)
             try:
-                media.run(["ffmpeg", "-y", "-ss", f"{off:.2f}", "-i", str(raw), "-t", f"{need:.2f}", "-c:v", "libx264",
+                _run(["ffmpeg", "-y", "-ss", f"{off:.2f}", "-i", str(raw), "-t", f"{need:.2f}", "-c:v", "libx264",
                            "-preset", "veryfast", "-crf", "20", "-c:a", "aac", str(out)])
             except Exception:
                 raw.replace(out)
@@ -561,13 +619,15 @@ def tiktok_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | N
     fails = 0
     for v in vids[:5]:
         vid = v["id"]
-        if vid in used:
-            continue
+        with _SELECTION_LOCK:
+            if vid in used:
+                continue
+            used.add(vid)
         try:
             fetch_tiktok(v["url"], raw)
             dur = media.duration(raw)
             start = round(random.uniform(0, max(0.0, dur - need - 0.5)), 1) if dur > need + 1 else 0.0
-            media.run(["ffmpeg", "-y", "-ss", f"{start}", "-i", str(raw), "-t", f"{need:.2f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(out)])
+            _run(["ffmpeg", "-y", "-ss", f"{start}", "-i", str(raw), "-t", f"{need:.2f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(out)])
         except Exception as ex:
             fails += 1
             runner.log(job, f"TikTok download {vid}: {str(ex)[:150]}", "warn", "visuals")
@@ -577,8 +637,9 @@ def tiktok_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | N
             continue
         finally:
             raw.unlink(missing_ok=True)
-        if out.exists() and out.stat().st_size > 20000:
-            used.add(vid)
+        if out.exists() and out.stat().st_size > 20000 and _video_ok(out):
+            with _SELECTION_LOCK:
+                used.add(vid)
             return {"id": f"tt:{vid}:{start}", "page": v["url"], "title": "", "channel": f"@{v['author']}"}
     return None
 
@@ -637,11 +698,15 @@ def prefetch_web_images(queries: list, workers: int = 8) -> None:
 
 
 def web_images(q: str) -> list[dict]:
-    if q in _WEB_CACHE:
-        return _WEB_CACHE[q]
-    r = _web_images_raw(q)
-    _WEB_CACHE[q] = r
-    return r
+    with _query_lock(("web", q)):
+        with _CACHE_LOCK:
+            cached = _WEB_CACHE.get(q)
+        if cached is not None:
+            return cached
+        r = _web_images_raw(q)
+        with _CACHE_LOCK:
+            _WEB_CACHE[q] = r
+        return r
 
 
 def _web_images_raw(q: str) -> list[dict]:
@@ -671,7 +736,7 @@ def _web_images_raw(q: str) -> list[dict]:
     import time
     core = [w for w in words if w.lower() not in ("foto", "fotos", "antiga", "imagem", "real", "de", "da", "do")]
     tries = [clean, " ".join(core)] + [" ".join(core[:n]) for n in (3, 2) if len(core) > n]
-    for i, tq in enumerate([t for t in dict.fromkeys(tries) if t] * 2):
+    for i, tq in enumerate([t for t in dict.fromkeys(tries) if t][:3]):
         if i:
             time.sleep(1.0)
         r = requests.get("https://www.bing.com/images/async", params={"q": tq, "first": 0, "count": 35, "mmasync": 1, "setlang": "pt-br", "cc": "BR"},
@@ -704,15 +769,22 @@ def scene_frame(sc: dict, prod: dict) -> str:
     return ["9:16", "16:9", "9:16", "1:1"][sc.get("idx", 0) % 4]
 
 
+def _video_ok(path: Path) -> bool:
+    try:
+        probe = _subprocess(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height", "-of", "json", str(path)], capture_output=True, text=True, timeout=10)
+        return probe.returncode == 0 and any(int(v.get("height") or 0) >= 720 for v in json.loads(probe.stdout).get("streams", []))
+    except Exception:
+        return False
+
+
 def _img_ok(path: Path) -> bool:
     try:
-        if path.stat().st_size < 25000:
-            return False
         from PIL import Image
         with Image.open(path) as im:
+            im.load()
             return min(im.size) >= 480 and max(im.size) >= 720
     except Exception:
-        return path.exists() and path.stat().st_size > 60000
+        return False
 
 
 def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
@@ -823,7 +895,6 @@ def _clean_q(q: str, topic: str = "") -> str:
 def _master_subs(out, link, work):
     """Legendas (auto) do vídeo base, grátis via yt-dlp: [(ini, fim, texto)] para casar fala × trecho."""
     import re as _re
-    from analyzer import _ytdlp
     base = work / f"{out.stem}_subs"
     try:
         _ytdlp(["--skip-download", "--write-auto-subs", "--write-subs", "--sub-langs", "pt.*,en.*",
@@ -863,7 +934,6 @@ def _shot_score(m, shot, terms) -> float:
 def _master_pack(runner, job, topic: str, work: Path, links: list | None = None, max_dur: float = MASTER_SHORT_CAP + MASTER_CAP_TOLERANCE) -> dict | None:
     """Baixa vídeo(s)-mestre (links do usuário ou busca do tema) e detecta os cortes reais com FFmpeg."""
     import re as _re, subprocess
-    from analyzer import _ytdlp
     subs = {}
     if links:
         packs = []
@@ -871,14 +941,14 @@ def _master_pack(runner, job, topic: str, work: Path, links: list | None = None,
             out = work / f"master_{i}.mp4"
             try:
                 out.unlink(missing_ok=True)
-                _ytdlp(["-f", "bv*[height>=720][ext=mp4]/bv*[height>=720]/b[height>=720]", "--merge-output-format", "mp4",
+                _ytdlp(["-f", VIDEO_FORMAT, "--merge-output-format", "mp4",
                         "--no-playlist", "-o", str(out), link])
             except Exception as ex:
                 runner.log(job, f"vídeo base {i + 1}: não baixou ({str(ex)[:120]})", "warn", "visuals")
                 continue
             if not out.exists():
                 continue
-            r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(out), "-vf", "scale=-2:240,select='gt(scene,0.3)',showinfo", "-an", "-f", "null", "-"],
+            r = _subprocess(["ffmpeg", "-hide_banner", "-i", str(out), "-vf", "scale=-2:240,select='gt(scene,0.3)',showinfo", "-an", "-f", "null", "-"],
                                capture_output=True, text=True)
             cuts = [float(x) for x in _re.findall(r"pts_time:([\d.]+)", r.stderr)]
             dm = _re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
@@ -916,14 +986,14 @@ def _master_pack(runner, job, topic: str, work: Path, links: list | None = None,
                 continue
             try:
                 out.unlink(missing_ok=True)
-                _ytdlp(["-f", "bv*[height>=720][ext=mp4]/bv*[height>=720]/b[height>=720]", "--merge-output-format", "mp4",
+                _ytdlp(["-f", VIDEO_FORMAT, "--merge-output-format", "mp4",
                         "--no-playlist", "-o", str(out), f"https://www.youtube.com/watch?v={vid}"])
             except Exception as ex:
                 runner.log(job, f"vídeo-mestre {vid}: {str(ex)[:120]}", "warn", "visuals")
                 continue
             if not out.exists() or out.stat().st_size < 100000:
                 continue
-            r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(out), "-vf", "scale=-2:240,select='gt(scene,0.3)',showinfo", "-an", "-f", "null", "-"],
+            r = _subprocess(["ffmpeg", "-hide_banner", "-i", str(out), "-vf", "scale=-2:240,select='gt(scene,0.3)',showinfo", "-an", "-f", "null", "-"],
                                capture_output=True, text=True)
             cuts = [float(x) for x in _re.findall(r"pts_time:([\d.]+)", r.stderr)]
             dm = _re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
@@ -949,38 +1019,42 @@ def _master_clip(runner, job, m: dict, sc: dict, vout: Path, prod: dict) -> dict
     """Fatia o mestre em tomadas inteiras (sem esticar clipes curtos); até 3 tentativas locais."""
     import subprocess
     need = _scene_secs(sc)
-    cur = m.setdefault("cursor", {})  # fim já consumido por fonte: nunca reexibe os mesmos segundos
-    srcof = lambda s: str(s[0]) if len(s) == 3 else str(m["path"])
-    free = [s for s in m["shots"] if s not in m["used"] and s[-2] >= cur.get(srcof(s), 0.0)]
-    # prefere tomadas que cubram a fala sozinhas; senão as mais longas
-    ln = lambda s: s[-1] - s[-2]
-    if m.get("user") or m.get("auto"):
-        # intercala os vídeos base: cena 1 no vídeo 1, cena 2 no vídeo 2...
-        srcs = sorted({srcof(s) for s in m["shots"]})
-        turn = m.get("turn", 0)
-        m["turn"] = turn + 1
-        if srcs:
-            want = srcs[turn % len(srcs)]
-            free.sort(key=lambda s: (srcof(s) != want, s[-2]))
-    else:
-        free.sort(key=lambda s: (ln(s) < need, -ln(s)))
-    # Fala × trecho: tomada onde o personagem/assunto citado aparece na legenda do vídeo base vem primeiro
-    terms = _scene_terms(sc)
-    if terms and m.get("subs"):
-        pool = [s for s in m["shots"] if s not in m["used"]]
-        hit = sorted(((_shot_score(m, s, terms), s) for s in pool), key=lambda x: -x[0])
-        best = [s for sc_, s in hit if sc_ > 0][:3]
-        if best:
-            runner.log(job, f"cena {sc['idx'] + 1}: trecho casado com a fala", step="visuals")
-            free = best + [s for s in free if s not in best]
+    with _SELECTION_LOCK:
+        cur = m.setdefault("cursor", {})  # fim já consumido por fonte: nunca reexibe os mesmos segundos
+        srcof = lambda s: str(s[0]) if len(s) == 3 else str(m["path"])
+        free = [s for s in m["shots"] if s not in m["used"] and s[-2] >= cur.get(srcof(s), 0.0)]
+        # prefere tomadas que cubram a fala sozinhas; senão as mais longas
+        ln = lambda s: s[-1] - s[-2]
+        if m.get("user") or m.get("auto"):
+            # intercala os vídeos base: cena 1 no vídeo 1, cena 2 no vídeo 2...
+            srcs = sorted({srcof(s) for s in m["shots"]})
+            turn = m.get("turn", 0)
+            m["turn"] = turn + 1
+            if srcs:
+                want = srcs[turn % len(srcs)]
+                free.sort(key=lambda s: (srcof(s) != want, s[-2]))
+        else:
+            free.sort(key=lambda s: (ln(s) < need, -ln(s)))
+        # Fala × trecho: tomada onde o personagem/assunto citado aparece na legenda do vídeo base vem primeiro
+        terms = _scene_terms(sc)
+        if terms and m.get("subs"):
+            pool = [s for s in m["shots"] if s not in m["used"]]
+            hit = sorted(((_shot_score(m, s, terms), s) for s in pool), key=lambda x: -x[0])
+            best = [s for sc_, s in hit if sc_ > 0][:3]
+            if best:
+                runner.log(job, f"cena {sc['idx'] + 1}: trecho casado com a fala", step="visuals")
+                free = best + [s for s in free if s not in best]
     for shot in [x for x in free if ln(x) >= 1.5][:3] or free[:2]:
-        m["used"].add(shot)
-        src, a = (shot[0], shot[1]) if len(shot) == 3 else (m["path"], shot[0])
-        start = a + 0.1
-        cur[str(src)] = start + need
-        m["used"].update(x for x in m["shots"] if srcof(x) == str(src) and x[-2] < start + need)
+        with _SELECTION_LOCK:
+            if shot in m["used"]:
+                continue
+            m["used"].add(shot)
+            src, a = (shot[0], shot[1]) if len(shot) == 3 else (m["path"], shot[0])
+            start = a + 0.1
+            cur[str(src)] = start + need
+            m["used"].update(x for x in m["shots"] if srcof(x) == str(src) and x[-2] < start + need)
         vout.unlink(missing_ok=True)
-        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(src),
+        _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(src),
                         "-t", f"{need:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
         # vídeo base escolhido por você: não passa pela recusa da IA
         # Catálogo do mestre: depois de 2 tomadas aprovadas da mesma fonte, confia nela (sem nova checagem da IA).
@@ -988,7 +1062,8 @@ def _master_clip(runner, job, m: dict, sc: dict, vout: Path, prod: dict) -> dict
         ok = vout.exists() and vout.stat().st_size > 20000 and (
             m.get("user") or trust.get(str(src), 0) >= 2 or vision_ok(runner, job, vout, sc, prod))
         if ok:
-            trust[str(src)] = trust.get(str(src), 0) + 1
+            with _SELECTION_LOCK:
+                trust[str(src)] = trust.get(str(src), 0) + 1
             if m.get("user") or m.get("auto"):
                 i = int(Path(src).stem.split("_")[-1])
                 return {"id": f"base{i}:{start:.1f}", "page": m["links"][i]}
@@ -1007,9 +1082,9 @@ def _live_thumb(runner, src, asset_id, prod_id, idx):
         if not src.exists():
             return
         jpg = src.with_name(src.stem + "_live.jpg")
-        media.run(["ffmpeg", "-y", "-ss", "0.5", "-i", str(src), "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "7", str(jpg)])
+        _run(["ffmpeg", "-y", "-ss", "0.5", "-i", str(src), "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "7", str(jpg)])
         if not jpg.exists():
-            media.run(["ffmpeg", "-y", "-i", str(src), "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "7", str(jpg)])
+            _run(["ffmpeg", "-y", "-i", str(src), "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "7", str(jpg)])
         if not jpg.exists():
             return
         up = runner.api.call("upload_url", name=f"thumbs/{prod_id}-{idx}.jpg")
@@ -1030,31 +1105,39 @@ def pick_visuals(runner, job, ctx) -> None:
     pxb = None  # Pixabay removido: banco genérico só gerava recusas
     window = s["visuals"].get("avoid_repeat_window", 4)
     uploads = [a for a in ctx["assets"] if a["source"] == "upload" and a["kind"] == "image" and a.get("storage_path")]
-    recent: list[str] = []
-    recent_imgs: list[str] = []
+    recent = _Recent()
+    recent_imgs: list[tuple[str, str]] = []
     yt_used: set = set()
     ai_used = 0
     topic = prod.get("topic") or prod.get("title") or ""
     image_only = bool((prod.get("settings") or {}).get("image_only"))
     master = None
     total = len(ctx["scenes"])
-    try:
-        runner.update(job, wait_reason="Buscando fotos de 8 cenas ao mesmo tempo…")
-        prefetch_web_images([_clean_q(_anchor(x), topic) for x in ctx["scenes"]])
-    except Exception as e:
-        runner.log(job, f"busca paralela de fotos: {str(e)[:100]}", "warn", "visuals")
-    if not image_only:
-        try:
-            runner.update(job, wait_reason="Pesquisando vídeos de 4 cenas ao mesmo tempo…")
-            prefetch_youtube_searches([_clean_q(_anchor(x), topic) for x in ctx["scenes"]])
-        except Exception as e:
-            runner.log(job, f"busca paralela de vídeos: {str(e)[:100]}", "warn", "visuals")
-    for n_sc, sc in enumerate(ctx["scenes"], 1):
-        print(f"[visuals] cena {n_sc} de {total}")
-        try:
-            runner.update(job, wait_reason=f"Buscando imagens e vídeos: cena {n_sc} de {total}")
-        except Exception:
-            pass
+    state_lock = threading.RLock()
+    progress_lock = threading.Lock()
+    completed = [0]
+    workers = max(1, min(4, int(runner.cfg.get("visual_workers", 4))))
+    links = [u for u in ((prod.get("settings") or {}).get("source_urls") or []) if u][:2]
+    if master is None and links:
+        master = _master_pack(runner, job, topic, work, links) or False
+    # Vídeo-mestre só para personagem único; listas/vários nomes buscam cena a cena.
+    if master is None and not image_only and runner.cfg.get("master_video", True):
+        # Protagonista lido do roteiro (corrige tema digitado errado, ex.: "deadpol" -> Deadpool).
+        from collections import Counter
+        _cnt = Counter(n for x in ctx["scenes"] for n in set(proper_names(x.get("visual_query") or "")))
+        _scene_txt = " ".join((x.get("visual_query") or "") for x in ctx["scenes"])
+        _hero = _cnt.most_common(1)[0][0] if _cnt else ""
+        _pop = is_pop(topic, topic) or is_pop(_scene_txt, _hero)
+        _single = len(set(proper_names(topic))) <= 1 and len(_cnt) <= 3
+        if _pop and _single:
+            master = _master_pack(runner, job, _hero or topic, work, max_dur=master_max_seconds((prod.get("settings") or {}).get("target_seconds") or 0, w > h)) or False
+            if master:
+                master["hero"] = _hero
+        else:
+            master = False
+    def process_scene(n_sc, sc):
+        # Every scene owns its numbered files; only shared selection/publication is locked.
+        print(f"[visuals] worker: cena {n_sc} de {total}")
         out = work / f"img_{sc['idx']:03d}.jpg"
         # Limpa mídias de renderizações anteriores (cenas podem ter sido editadas no site).
         for old in (out, work / f"vid_{sc['idx']:03d}.mp4"):
@@ -1067,26 +1150,8 @@ def pick_visuals(runner, job, ctx) -> None:
             _download(url, work / f"vid_{sc['idx']:03d}.mp4" if mine["kind"] == "video" else out)
             recent.append(mine["id"])
             runner.log(job, f"cena {sc['idx'] + 1}: usando mídia escolhida por você", step="visuals")
-            continue
+            return
         q0 = _clean_q(_anchor(sc), topic)
-        links = [u for u in ((prod.get("settings") or {}).get("source_urls") or []) if u][:2]
-        if master is None and links:
-            master = _master_pack(runner, job, topic, work, links) or False
-        # Vídeo-mestre só para personagem único; listas/vários nomes buscam cena a cena.
-        if master is None and not image_only and runner.cfg.get("master_video", True):
-            # Protagonista lido do roteiro (corrige tema digitado errado, ex.: "deadpol" -> Deadpool).
-            from collections import Counter
-            _cnt = Counter(n for x in ctx["scenes"] for n in set(proper_names(x.get("visual_query") or "")))
-            _scene_txt = " ".join((x.get("visual_query") or "") for x in ctx["scenes"])
-            _hero = _cnt.most_common(1)[0][0] if _cnt else ""
-            _pop = is_pop(topic, topic) or is_pop(_scene_txt, _hero)
-            _single = len(set(proper_names(topic))) <= 1 and len(_cnt) <= 3
-            if _pop and _single:
-                master = _master_pack(runner, job, _hero or topic, work, max_dur=master_max_seconds((prod.get("settings") or {}).get("target_seconds") or 0, w > h)) or False
-                if master:
-                    master["hero"] = _hero
-            else:
-                master = False
         # Cena de "ruptura": cita alguém que não está no tema → busca fora do mestre.
         off_topic = not (master and master.get("user")) and any(nm not in (topic + " " + str((master or {}).get("hero") or "")).lower() for nm in proper_names(q0))
         if master and not off_topic:
@@ -1160,10 +1225,13 @@ def pick_visuals(runner, job, ctx) -> None:
                 chosen = _open_pick(runner, job, q, work, sc, prod, recent, window, open_order(q, prod.get("topic") or ""))
             elif src == "ai_image" and s["ai"]["allow_ai_images"]:
                 aspect = (prod.get("settings") or {}).get("aspect_override") or prod["aspect"]
-                r = runner.api.call("ai_image", job_id=job["id"], prompt=sc.get("visual_description") or sc["narration"], aspect=aspect, used=ai_used)
+                nonlocal ai_used
+                with state_lock:
+                    used_ai = ai_used
+                    ai_used += 1
+                r = runner.api.call("ai_image", job_id=job["id"], prompt=sc.get("visual_description") or sc["narration"], aspect=aspect, used=used_ai)
                 if r.get("b64"):
                     out.write_bytes(base64.b64decode(r["b64"]))
-                    ai_used += 1
                     aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "ai_image", "license": "Gerada por IA", "local_path": str(out), "description": sc.get("visual_description")})["id"]
                     chosen = {"id": aid}
             if chosen:
@@ -1171,13 +1239,14 @@ def pick_visuals(runner, job, ctx) -> None:
         if not chosen and master:
             # garantia de mídia: tomada livre do mestre (sem nova validação) em vez de fundo neutro
             import subprocess as _sp
-            free = [x for x in master["shots"] if x not in master["used"]] or master["shots"]
-            pick = max(free, key=lambda x: x[-1] - x[-2])
-            master["used"].add(pick)
+            with _SELECTION_LOCK:
+                free = [x for x in master["shots"] if x not in master["used"]] or master["shots"]
+                pick = max(free, key=lambda x: x[-1] - x[-2])
+                master["used"].add(pick)
             a = pick[-2]
             msrc = pick[0] if len(pick) == 3 else master["path"]
             vout = work / f"vid_{sc['idx']:03d}.mp4"
-            _sp.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a + 0.1:.2f}", "-i", str(msrc),
+            _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a + 0.1:.2f}", "-i", str(msrc),
                      "-t", f"{_scene_secs(sc):.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
             if vout.exists() and vout.stat().st_size > 20000:
                 runner.log(job, f"cena {sc['idx'] + 1}: sem fonte aprovada — usada tomada do vídeo-mestre (evita fundo neutro)", "warn", "visuals")
@@ -1201,20 +1270,37 @@ def pick_visuals(runner, job, ctx) -> None:
                         break
             except Exception as e:
                 runner.log(job, f"foto de garantia: {e}", "warn", "visuals")
-        if not chosen and recent_imgs:
+        with state_lock:
+            reusable = [path for path, query in recent_imgs if query == q0]
+        if not chosen and reusable:
             import shutil as _sh
-            _sh.copyfile(recent_imgs[-1], out)
+            _sh.copyfile(reusable[-1], out)
             aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "local_path": str(out), "description": "reaproveitada (Ken Burns)"})["id"]
             chosen = {"id": aid, "key": f"reuse:{sc['idx']}"}
             runner.log(job, f"cena {sc['idx'] + 1}: reaproveitada foto anterior com novo movimento (sem fundo neutro)", "warn", "visuals")
         if not chosen:
-            media.text_card(sc.get("caption") or "", w, h, out.with_suffix(".png"))
-            out.with_suffix(".png").replace(out)
-            runner.log(job, f"cena {sc['idx'] + 1}: nenhuma fonte de imagem disponível — usado fundo neutro. Configure a chave Pexels ou envie imagens.", "warn", "visuals")
-            continue
-        recent.append(chosen.get("key") or chosen["id"])
-        if out.exists():
-            recent_imgs.append(str(out))
+            raise RuntimeError(f"cena {sc['idx'] + 1}: nenhuma mídia adequada; tente novamente ou escolha uma mídia")
+        with state_lock:
+            recent.append(chosen.get("key") or chosen["id"])
+            if out.exists():
+                recent_imgs.append((str(out), q0))
         runner.api.call("update_scene", scene_id=sc["id"], fields={"asset_id": chosen["id"], "status": "visual_ok"})
         sc["asset_id"] = chosen["id"]
         _live_thumb(runner, out, chosen["id"], prod["id"], sc["idx"])
+
+    failures = []
+    runner.update(job, wait_reason=f"Processando mídia: 0/{total} cenas; até {workers} workers reais")
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="visual") as pool:
+        futures = {pool.submit(process_scene, n, sc): sc for n, sc in enumerate(ctx["scenes"], 1)}
+        for future in as_completed(futures):
+            sc = futures[future]
+            try:
+                future.result()
+            except Exception as exc:
+                failures.append((sc["idx"], str(exc)))
+                runner.log(job, f"cena {sc['idx'] + 1}: falha isolada — {exc}", "error", "visuals")
+            with progress_lock:
+                completed[0] += 1
+                runner.update(job, wait_reason=f"Mídia: {completed[0]}/{total} cenas processadas; {len(failures)} falhas; até {workers} workers")
+    if failures:
+        raise RuntimeError("Etapa 5 incompleta: " + "; ".join(f"cena {i + 1}: {err}" for i, err in sorted(failures)))

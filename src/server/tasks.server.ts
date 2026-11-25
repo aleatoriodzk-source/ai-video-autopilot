@@ -3,9 +3,10 @@ import type { Database } from "@/integrations/supabase/types";
 import { aiJson as rawAiJson, type AiKeys, type Usage } from "./ai.server";
 import { channelAnalysisSchema, ideasSchema, postKitSchema, scriptSchema, shortAnalysisSchema, type ScriptOut, type StyleProfile } from "./schemas";
 import { evaluateBudget } from "@/lib/costs";
-import { WORDS_PER_SECOND, countWords, effectiveTargetSeconds, isShortAspect, scriptIsShort } from "@/lib/duration";
+import { WORDS_PER_SECOND, countWords, effectiveTargetSeconds, isShortAspect } from "@/lib/duration";
 import { mergeSettings, type AppSettings } from "@/lib/settings";
 import { pickStructured, profileToSave } from "@/lib/style-link";
+import { refineScriptOnce } from "./script-refinement.server";
 
 type DB = SupabaseClient<Database>;
 
@@ -234,7 +235,7 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
   const refScene = measured ? Math.min(6, Math.max(1.5, measured * 1.6)) : ps["style"] === "tiktok" ? 2.2 : null;
   // Speed cap: at most 1 narrated scene per 4s (60s => 15 scenes); the agent adds the reference cut rhythm inside each clip (cut_seconds).
   const autoCap = Math.max(4, Math.round(target / 4));
-  const sceneCount = ps["scene_count"] ? Math.min(300, Math.max(2, Number(ps["scene_count"]))) : refScene ? Math.min(autoCap, Math.max(4, Math.round(target / refScene))) : null;
+  const sceneCount = ps["scene_count"] ? Math.min(300, Math.max(2, Number(ps["scene_count"]))) : refScene ? Math.min(autoCap, Math.max(4, Math.round(target / refScene))) : Math.min(300, Math.max(4, Math.round(target / 6)));
   const wps = meas?.words_per_second && meas.words_per_second > 1 && meas.words_per_second < 4.5 ? meas.words_per_second : WORDS_PER_SECOND;
   // Fixed rule: shorts never under 60s => at least 200 words, at most 230 (fast voices + tight cuts).
   const short = isShortAspect(p.aspect);
@@ -296,23 +297,22 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
     schema: scriptSchema,
   });
   await recordTextUsage(db, userId, s, usage, "roteiro", jobId, productionId);
-  // The AI often writes less than asked (e.g. 39s instead of 60s): ask it to extend until it reaches the word target.
-  for (let round = 0; !ready && round < 3 && (scriptIsShort(data.scenes, target) || (short && countWords(data.scenes) < 200)); round++) {
-    const have = countWords(data.scenes);
+  // One repair only; retain the completed first generation if repair fails.
+  data = await refineScriptOnce(data, !ready && (countWords(data.scenes) < words * 0.9 || (short && countWords(data.scenes) < 200)), async (current) => {
+    const have = countWords(current.scenes);
     const r = await ai<ScriptOut>({
       system: ETHICS + " Você é um roteirista profissional. Mantém o tom, o gancho e a estrutura, e só acrescenta conteúdo novo, concreto e verdadeiro.",
       user:
         `Este roteiro ficou CURTO: tem ${have} palavras de narração, mas precisa ter cerca de ${words} palavras (~${target}s de fala). ` +
         `Reescreva-o completo com essa extensão: aprofunde as cenas existentes${sceneCount ? ` mantendo EXATAMENTE ${sceneCount} cenas` : " e adicione cenas novas com informações novas"}. ` +
         "Mantenha todas as regras de narração (sem emojis, símbolos, rubricas; números por extenso), visual_query concreta (inglês para assunto internacional, português com nomes reais para assunto brasileiro) e o mesmo formato.\n\nROTEIRO ATUAL (JSON):\n" +
-        JSON.stringify(data).slice(0, 60000),
+        JSON.stringify(current).slice(0, 60000),
       schemaName: "script",
       schema: scriptSchema,
     });
     await recordTextUsage(db, userId, s, r.usage, "roteiro (ampliação)", jobId, productionId);
-    if (countWords(r.data.scenes) > have) data = r.data;
-    usage = r.usage;
-  }
+    return r.data;
+  });
   // Nunca deixa a última cena repetir o gancho da primeira (erro comum do "loop infinito").
   if (data.scenes.length > 2) {
     const words = (t: string) => new Set(t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").match(/[a-z0-9]{3,}/g) ?? []);

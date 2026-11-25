@@ -31,3 +31,16 @@ Rodadas diárias às 21h (horário de Brasília).
 - [ ] Botão de baixar o pacote do agente
 - [x] Etapa 5: miniatura ao vivo do .mp4, filtro anti-brinquedo/jogo/entrevista, escolha local do melhor trecho (sem tela preta/parada)
 - [ ] Terça: Smart Framing 9:16 + ranking ouro, cortar/trocar mídia, Biblioteca→render, fontes, render 1080p 60fps
+
+## Preparação pré-Dia 2 — sessão atual (não inicia Dia 2)
+- [x] Workers por cena com limite de quatro, duas operações FFmpeg, arquivos próprios e erros isolados.
+- [x] Downloads com orçamento limitado e formatos >=720p sem restrição a codec MP4.
+- [x] Fotos decodificadas aceitas sem mínimo arbitrário de bytes; piso 720×480 preservado.
+- [x] Reduzir ampliações do roteiro a uma tentativa; alternar chaves em 429 sem repetir pool e preservar roteiro em falhas de ampliação.
+- [ ] Validar formato/duração persistidos na criação da produção.
+- [ ] Homologar instalação e produção real no Windows (depende do computador do usuário).
+- [ ] Dia 2: integração Referências/Laboratório e métricas V2 — não iniciada nesta sessão.
+- [ ] Testar busca/download com serviços externos e quatro workers no Windows real; testes locais não homologam contas, rede ou hardware do usuário.
+- [x] ZIP 0.2.1: 37 entradas sem duplicatas/configuração local, hashes Python iguais às fontes e imports do pacote extraído aprovados.
+- [x] Validação local: 67 testes Python de regressão + 5 de pacote; 39 testes direcionados do site; build automático sem erros.
+- [ ] Concluir suíte geral do site: 45 testes passaram, mas o worker restante encerrou por falta de memória; não há aprovação integral dessa suíte.

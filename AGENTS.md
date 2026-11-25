@@ -16,3 +16,7 @@
 - media.final_mix mixes audio to WAV in its own FFmpeg pass, then muxes with video — loudnorm in the same graph as video dropped ~3 s of audio (FFmpeg 8).
 - Renderer checks must measure the final MP4 (shots, decoded audio, burned captions), not the plan or the ASS file — receiving a parameter is not proof it was applied.
 - agent/audit.py compares the final MP4 (forensics) with the v2 reference in 7 dimensions without any fidelity score, and step_validate re-renders only failing scenes (max 2 attempts) by invalidating their clip cache; results go in productions.validation.audit (no schema change).
+
+- Visual selection runs bounded scene workers with scene-owned files and a shared FFmpeg semaphore; collect failures before advancing so an incomplete scene cannot masquerade as success.
+- Agent HTTP sessions are thread-local; concurrent scene requests must never share a mutable requests.Session.
+- Script refinement is optional and limited to one repair, retaining the first completed script on failure; rate-limited key pools fall through instead of repeating exhausted keys.

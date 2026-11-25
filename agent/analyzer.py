@@ -5,6 +5,8 @@ import base64
 import json
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import forensics
@@ -43,6 +45,7 @@ COOKIES: dict = {}
 
 
 _UPDATED = False
+_UPDATE_LOCK = threading.Lock()
 
 
 def _self_update() -> None:
@@ -58,25 +61,38 @@ def _self_update() -> None:
         pass
 
 
-def _ytdlp(args: list[str]) -> str:
-    _self_update()
+def _ytdlp(args: list[str], timeout: float | None = None) -> str:
+    with _UPDATE_LOCK:
+        _self_update()
     joined = " ".join(args)
     plat = "tiktok" if "tiktok.com" in joined else "youtube"
     base = ["--user-agent", UA] if plat == "tiktok" else BASE
     extra = ["--cookies", str(COOKIES[plat])] if COOKIES.get(plat) and Path(COOKIES[plat]).exists() else []
-    net = ["--socket-timeout", "20", "--retries", "1"]
+    net = ["--socket-timeout", "10", "--retries", "1", "--fragment-retries", "1", "--extractor-retries", "1", "--concurrent-fragments", "1"]
     if "ytsearch" in joined:
         net += ["--match-filter", "duration < 900 & !is_live"]  # sem transmissões de horas
     lim = (20 if ("--download-sections" in args or "-g" in args) else 600) if ("--skip-download" not in args and "--flat-playlist" not in args and "-x" not in args and len(args) > 3 and "ytsearch" not in joined and "list=" not in joined and "/videos" not in joined) else 120
 
-    def go(cmd):
-        try:
-            return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=lim)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"yt-dlp: passou de {lim}s sem terminar (rede lenta); pulando")
+    if timeout is not None:
+        lim = min(lim, timeout)
+    deadline = time.monotonic() + lim
 
-    p = go(["yt-dlp", "--socket-timeout", "15", "--retries", "2", *base, *net, *extra, *args])
-    if p.returncode != 0 and extra:
+    def go(cmd):
+        import tempfile, shutil
+        # yt-dlp saves cookies on exit; each invocation owns a copy, never the shared account file.
+        with tempfile.TemporaryDirectory(prefix="visual-ytdlp-") as temp:
+            if "--cookies" in cmd:
+                pos = cmd.index("--cookies") + 1
+                copy = Path(temp) / "cookies.txt"
+                shutil.copyfile(cmd[pos], copy)
+                cmd = [*cmd[:pos], str(copy), *cmd[pos + 1:]]
+            try:
+                return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=max(0.1, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(f"yt-dlp: passou de {lim}s sem terminar (rede lenta); pulando")
+
+    p = go(["yt-dlp", *base, *net, *extra, *args])
+    if p.returncode != 0 and extra and time.monotonic() < deadline:
         # cookie vencido não pode travar tudo: tenta sem a conta
         p = go(["yt-dlp", *base, *net, *args])
     if p.returncode != 0:

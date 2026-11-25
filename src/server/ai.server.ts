@@ -35,18 +35,21 @@ export async function aiJson<T>(opts: AiOpts & { keys?: AiKeys; provider?: strin
   const keys: AiKeys = { gemini: process.env["GEMINI_API_KEY"], ...(opts.keys ?? {}) };
   const errors: string[] = [];
   for (const p of providerOrder(opts.provider ?? "auto", keys)) {
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
+        const providerKey = p === "lovable" ? null : keys[p];
+        if (p !== "lovable" && !providerKey) break;
         const r =
-          p === "gemini" ? await geminiJson<T>(opts, keys.gemini!)
-          : p === "openai" ? await openaiJson<T>(opts, keys.openai!)
-          : p === "anthropic" ? await claudeJson<T>(opts, keys.anthropic!)
+          p === "gemini" && providerKey ? await geminiJson<T>(opts, providerKey)
+          : p === "openai" && providerKey ? await openaiJson<T>(opts, providerKey)
+          : p === "anthropic" && providerKey ? await claudeJson<T>(opts, providerKey)
           : await lovableJson<T>(opts);
         return { ...r, provider: p };
       } catch (e) {
         const st = e instanceof AiError ? e.status : 0;
         const temp = RETRY.has(st) || st === 0;
-        if (!temp || attempt === 3) { errors.push(`${p}: ${(e as Error).message.slice(0, 160)}`); break; }
+        // Gemini already rotated keys: never repeat the exhausted pool on 429.
+        if (!temp || st === 429 || attempt === 1) { errors.push(`${p}: ${(e as Error).message.slice(0, 160)}`); break; }
         await sleep(2000 * 2 ** attempt);
       }
     }
@@ -180,7 +183,9 @@ async function geminiJson<T>(opts: AiOpts, key: string): Promise<{ data: T; usag
   let last: unknown;
   for (let i = 0; i < ks.length; i++) {
     try {
-      return await geminiOne<T>(opts, ks[(start + i) % ks.length]!);
+      const candidate = ks[(start + i) % ks.length];
+      if (!candidate) continue;
+      return await geminiOne<T>(opts, candidate);
     } catch (e) {
       last = e;
       if (!(e instanceof AiError) || ![429, 503, 500, 403].includes(e.status)) throw e;
@@ -215,8 +220,8 @@ async function geminiOne<T>(opts: AiOpts, key: string): Promise<{ data: T; usage
   }
   // flash-lite vive sobrecarregado (503); tenta flash primeiro e alterna se oscilar
   const models = [process.env["GEMINI_MODEL"], "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"].filter(Boolean) as string[];
-  let res!: Response;
-  for (const model of [...new Set(models)]) {
+  let res: Response | undefined;
+  for (const model of [...new Set(models)].slice(0, 2)) {
     res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
@@ -228,6 +233,7 @@ async function geminiOne<T>(opts: AiOpts, key: string): Promise<{ data: T; usage
     });
     if (res.ok || ![503, 500, 404].includes(res.status)) break;
   }
+  if (!res) throw new AiError(503, "Nenhum modelo Gemini disponível");
   if (!res.ok) throw new AiError(res.status, `Gemini respondeu ${res.status}: ${(await res.text()).slice(0, 400)}`);
   const j = (await res.json()) as any;
   const text = (j.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("");
