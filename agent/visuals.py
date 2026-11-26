@@ -12,6 +12,7 @@ from pathlib import Path
 import requests
 
 import media
+from visual_checkpoint import SceneCheckpoint, SelectionRunner
 
 # Shared resource limits: scene workers never multiply into unbounded FFmpeg jobs.
 _FFMPEG_SLOTS = threading.BoundedSemaphore(2)
@@ -41,7 +42,7 @@ def _subprocess(args, **kwargs):
     with _FFMPEG_SLOTS:
         return subprocess.run(args, **kwargs)
 
-VIDEO_FORMAT = "bv[height>=720][height<=1080][ext=mp4]/bv[height>=720][height<=1080]/b[height>=720][height<=1080]/bv[height>=720]/b[height>=720]"
+VIDEO_FORMAT = "bv*[height>=720][height<=1080][ext=mp4]/bv*[height>=720][height<=1080]/b[height>=720][height<=1080]/bv*[height>=720]/b[height>=720]"
 
 def _ytdlp(args):
     from analyzer import _ytdlp as call
@@ -807,7 +808,11 @@ def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
         sources = sources[:1]  # misto: 1 tentativa de vídeo, depois foto HD direto
     for name, fn in sources:
         for _ in range(2 if video_only else 1):
-            c = fn(runner, job, q, sc, vout, yt_used)
+            try:
+                c = fn(runner, job, q, sc, vout, yt_used)
+            except Exception as exc:
+                runner.log(job, f"cena {sc['idx'] + 1}: {name} indisponível — {str(exc)[:150]}", "warn", "visuals")
+                break
             if not c:
                 break
             _tl = (c.get("title") or "").lower()
@@ -820,14 +825,8 @@ def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
                                   "license": lic, "attribution": f"{c['channel']} — {c['title']}"[:200], "local_path": str(vout), "description": q})["id"]
             return {"id": aid, "key": c["id"]}
     vout.unlink(missing_ok=True)
-    if video_only and (sc.get("_vo_try") or 0) < 1:
-        # Nicho só de vídeos: tenta mais uma vez com uma busca mais ampla antes de aceitar foto.
-        sc["_vo_try"] = 1
-        base = " ".join((prod.get("topic") or q).split()[:4])
-        return _web_pick(runner, job, base, work, sc, prod, recent, window, yt_used)
     if video_only:
-        runner.log(job, f"cena {sc['idx'] + 1}: canal só de vídeo — sem foto, reaproveita clipe", step="visuals")
-        return None
+        runner.log(job, f"cena {sc['idx'] + 1}: vídeos esgotados — fallback para foto HD", "warn", "visuals")
     out = work / f"img_{sc['idx']:03d}.jpg"
     try:
         tried = 0
@@ -1117,11 +1116,35 @@ def pick_visuals(runner, job, ctx) -> None:
     progress_lock = threading.Lock()
     completed = [0]
     workers = max(1, min(4, int(runner.cfg.get("visual_workers", 4))))
-    links = [u for u in ((prod.get("settings") or {}).get("source_urls") or []) if u][:2]
+    def valid(path):
+        return _video_ok(path) if path.suffix == ".mp4" else _img_ok(path)
+    checkpoints = {sc["id"]: SceneCheckpoint(ctx, sc, valid) for sc in ctx["scenes"]}
+    pending = []
+    for sc in ctx["scenes"]:
+        cp = checkpoints[sc["id"]]
+        recovered = cp.recover(ctx["assets"])
+        if recovered:
+            try:
+                cp.finish(runner, job, recovered)
+                completed[0] += 1
+                recent.append(cp.record.get("asset_id"))
+                if recovered.suffix != ".mp4":
+                    recent_imgs.append((str(work / recovered.name), _clean_q(_anchor(sc), topic)))
+                runner.log(job, f"cena {sc['idx'] + 1}: checkpoint reaproveitado, sem download", step="visuals")
+                continue
+            except Exception as exc:
+                cp.fail(exc)
+        pending.append(sc)
+    reused = completed[0]
+    if not pending:
+        runner.update(job, wait_reason=f"Mídia: {total}/{total} concluídas; {reused} reaproveitadas; 0 falhas")
+        return
+    needs_selection = any(checkpoints[sc["id"]].recover(ctx["assets"]) is None for sc in pending)
+    links = [u for u in ((prod.get("settings") or {}).get("source_urls") or []) if u][:2] if needs_selection else []
     if master is None and links:
         master = _master_pack(runner, job, topic, work, links) or False
     # Vídeo-mestre só para personagem único; listas/vários nomes buscam cena a cena.
-    if master is None and not image_only and runner.cfg.get("master_video", True):
+    if needs_selection and master is None and not image_only and runner.cfg.get("master_video", True):
         # Protagonista lido do roteiro (corrige tema digitado errado, ex.: "deadpol" -> Deadpool).
         from collections import Counter
         _cnt = Counter(n for x in ctx["scenes"] for n in set(proper_names(x.get("visual_query") or "")))
@@ -1135,22 +1158,28 @@ def pick_visuals(runner, job, ctx) -> None:
                 master["hero"] = _hero
         else:
             master = False
-    def process_scene(n_sc, sc):
+    def process_scene(n_sc, sc, work, runner):
         # Every scene owns its numbered files; only shared selection/publication is locked.
         print(f"[visuals] worker: cena {n_sc} de {total}")
         out = work / f"img_{sc['idx']:03d}.jpg"
-        # Limpa mídias de renderizações anteriores (cenas podem ter sido editadas no site).
-        for old in (out, work / f"vid_{sc['idx']:03d}.mp4"):
-            old.unlink(missing_ok=True)
         chosen = None
         # Mídia escolhida pelo usuário no editor: usa ela e não busca outra.
         mine = next((a for a in ctx["assets"] if a["id"] == sc.get("asset_id") and a.get("storage_path")), None)
-        if mine:
-            url = runner.api.call("download_url", path=mine["storage_path"])["url"]
-            _download(url, work / f"vid_{sc['idx']:03d}.mp4" if mine["kind"] == "video" else out)
-            recent.append(mine["id"])
+        manual = ((prod.get("settings") or {}).get("scene_media") or {}).get(str(sc["idx"]))
+        if manual or mine:
+            path = manual or mine["storage_path"]
+            kind = "image" if str(path).lower().endswith((".jpg", ".jpeg", ".png", ".webp")) else "video"
+            target = out if kind == "image" else work / f"vid_{sc['idx']:03d}.mp4"
+            url = runner.api.call("download_url", path=path)["url"]
+            _download(url, target)
+            if mine and mine.get("storage_path") == path:
+                chosen = {"id": mine["id"]}
+            else:
+                aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": kind,
+                                      "source": "upload", "storage_path": path, "local_path": str(target)})["id"]
+                chosen = {"id": aid}
             runner.log(job, f"cena {sc['idx'] + 1}: usando mídia escolhida por você", step="visuals")
-            return
+            return chosen
         q0 = _clean_q(_anchor(sc), topic)
         # Cena de "ruptura": cita alguém que não está no tema → busca fora do mestre.
         off_topic = not (master and master.get("user")) and any(nm not in (topic + " " + str((master or {}).get("hero") or "")).lower() for nm in proper_names(q0))
@@ -1255,10 +1284,10 @@ def pick_visuals(runner, job, ctx) -> None:
                                       "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
                                       "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(vout), "description": q0})["id"]
                 chosen = {"id": aid, "key": f"master:{master['vid']}:{a:.1f}"}
-        if not chosen and not (prod.get("settings") or {}).get("video_only"):
+        if not chosen:
             # Garantia final (zero tela preta): primeira foto HD do protagonista, sem validação de IA.
             try:
-                for c in web_images(_subject(topic) or q0)[:8]:
+                for c in web_images(q0)[:8]:
                     try:
                         _download(c["url"], out)
                     except Exception:
@@ -1282,25 +1311,46 @@ def pick_visuals(runner, job, ctx) -> None:
             raise RuntimeError(f"cena {sc['idx'] + 1}: nenhuma mídia adequada; tente novamente ou escolha uma mídia")
         with state_lock:
             recent.append(chosen.get("key") or chosen["id"])
-            if out.exists():
-                recent_imgs.append((str(out), q0))
-        runner.api.call("update_scene", scene_id=sc["id"], fields={"asset_id": chosen["id"], "status": "visual_ok"})
-        sc["asset_id"] = chosen["id"]
-        _live_thumb(runner, out, chosen["id"], prod["id"], sc["idx"])
+        return chosen
+
+    def run_scene(sc):
+        cp = checkpoints[sc["id"]]
+        recovered = cp.recover(ctx["assets"])
+        if recovered:
+            cp.finish(runner, job, recovered)
+            return
+        # Only unfinished staging is disposable; published scene files are never deleted here.
+        for name in (f"vid_{sc['idx']:03d}.mp4", f"img_{sc['idx']:03d}.jpg"):
+            (cp.stage / name).unlink(missing_ok=True)
+        for key in ("file", "sha256", "asset", "asset_id"):
+            cp.record.pop(key, None)
+        cp.begin()
+        chosen = process_scene(sc["idx"] + 1, sc, cp.stage, SelectionRunner(runner, cp))
+        path = cp.stage / cp.record["file"] if cp.record.get("file") else cp.stage / f"vid_{sc['idx']:03d}.mp4"
+        if not cp.record.get("file") and (not path.exists() or not valid(path)):
+            path = cp.stage / f"img_{sc['idx']:03d}.jpg"
+        cp.capture(path, asset_id=chosen["id"])
+        final = cp.finish(runner, job, path)
+        if final.suffix != ".mp4":
+            with state_lock:
+                recent_imgs.append((str(final), _clean_q(_anchor(sc), topic)))
+        _live_thumb(runner, work / f"img_{sc['idx']:03d}.jpg", chosen["id"], prod["id"], sc["idx"])
 
     failures = []
-    runner.update(job, wait_reason=f"Processando mídia: 0/{total} cenas; até {workers} workers reais")
+    runner.update(job, wait_reason=f"Mídia: {reused}/{total} concluídas; {reused} reaproveitadas; até {workers} workers reais")
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="visual") as pool:
-        futures = {pool.submit(process_scene, n, sc): sc for n, sc in enumerate(ctx["scenes"], 1)}
+        futures = {pool.submit(run_scene, sc): sc for sc in pending}
         for future in as_completed(futures):
             sc = futures[future]
             try:
                 future.result()
             except Exception as exc:
                 failures.append((sc["idx"], str(exc)))
+                checkpoints[sc["id"]].fail(exc)
                 runner.log(job, f"cena {sc['idx'] + 1}: falha isolada — {exc}", "error", "visuals")
-            with progress_lock:
+            else:
                 completed[0] += 1
-                runner.update(job, wait_reason=f"Mídia: {completed[0]}/{total} cenas processadas; {len(failures)} falhas; até {workers} workers")
+            with progress_lock:
+                runner.update(job, wait_reason=f"Mídia: {completed[0]}/{total} concluídas; {reused} reaproveitadas; {len(failures)} falhas; até {workers} workers")
     if failures:
         raise RuntimeError("Etapa 5 incompleta: " + "; ".join(f"cena {i + 1}: {err}" for i, err in sorted(failures)))

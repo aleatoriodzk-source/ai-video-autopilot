@@ -9,7 +9,7 @@ Rodadas diárias às 21h (horário de Brasília).
 - [x] Aprovação direta por título (sem tribunal de 1 frame do Gemini)
 - [x] Timeouts menores (cookies 20s, socket 15s)
 - [x] Filtro anti-entrevista/podcast/cortes/react nas buscas de vídeo e no roteiro
-- [x] Foto só quando a referência usa foto (canal só de vídeo não cai em foto)
+- [x] Preferência por vídeo da referência; fallback HD autorizado na Prioridade 1 quando o vídeo falha.
 
 ## Fase 1 — Cérebro V3 + Etapa 5 (falta)
 - [x] Miniatura real de cada cena enviada ao site enquanto o agente trabalha
@@ -44,3 +44,11 @@ Rodadas diárias às 21h (horário de Brasília).
 - [x] ZIP 0.2.1: 37 entradas sem duplicatas/configuração local, hashes Python iguais às fontes e imports do pacote extraído aprovados.
 - [x] Validação local: 67 testes Python de regressão + 5 de pacote; 39 testes direcionados do site; build automático sem erros.
 - [ ] Concluir suíte geral do site: 45 testes passaram, mas o worker restante encerrou por falta de memória; não há aprovação integral dessa suíte.
+
+## Prioridade 1 — confiabilidade da Etapa 5 (sessão autorizada)
+- [x] Checkpoints locais atômicos, arquivos válidos preservados, retomada somente de cenas pendentes e tentativas/estados registrados; busca/manual/fatiador e trims idempotentes; faxina não remove produções com checkpoints.
+- [x] Preservar quatro workers; formatos alternativos >=720p e fallback para foto HD após falha de vídeo.
+- [x] 26 testes direcionados de recuperação/publicação/integridade/paralelismo e 1 de pacote aprovados; imports extraídos OK; ZIP 0.2.2 com 39 entradas e hashes conferidos.
+- [ ] Homologação física Windows e retomada da produção real — depende do computador do usuário.
+- Limite: cadastro remoto com resposta perdida é reconciliado quando há exatamente um asset correspondente no bundle; sem confirmação visível não há garantia de exactly-once da API existente, embora a mídia selecionada seja preservada.
+- Inteligência visual e direção criativa ficam para sessões posteriores; sem mudanças em outros subsistemas.

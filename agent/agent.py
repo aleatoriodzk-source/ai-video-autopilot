@@ -23,7 +23,7 @@ import requests
 import media
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 REVIEWABLE = {"topic", "script", "narration", "visuals", "scenes", "captions", "render"}
 STEPS = ["analyze", "topic", "script", "narration", "visuals", "scenes", "captions", "audio", "render", "validate"]
 
@@ -419,33 +419,49 @@ class Runner:
             if not ref:
                 raise media.MediaError("modo fatiador ligado, mas a produção não tem vídeo de referência escolhido")
             from slicer import slice_from_reference
-            for sc in ctx["scenes"]:
-                (ctx["work"] / f"img_{sc['idx']:03d}.jpg").unlink(missing_ok=True)
             if slice_from_reference(self, job, ctx, ref):
+                self._apply_scene_trim(job, ctx, ps.get("scene_trim") or {})
                 return
         from visuals import pick_visuals
-        sm = {str(k): v for k, v in (ps.get("scene_media") or {}).items() if v}
-        if len(sm) < len(ctx["scenes"]):
-            pick_visuals(self, job, ctx)
-        self._apply_scene_media(job, ctx, sm)
+        # Manual selections use the same durable scene journal as searched media.
+        pick_visuals(self, job, ctx)
         self._apply_scene_trim(job, ctx, ps.get("scene_trim") or {})
 
     def _apply_scene_trim(self, job, ctx, trims):
         """Trim do editor: começa o clipe da cena no segundo escolhido pelo usuário (corte sem reencode pesado)."""
+        from visual_checkpoint import SceneCheckpoint, digest
+        from visuals import _video_ok
         for sc in ctx["scenes"]:
             t = trims.get(str(sc["idx"])) or {}
             start = float(t.get("in") or 0)
             vid = ctx["work"] / f"vid_{sc['idx']:03d}.mp4"
             if start <= 0.05 or not vid.exists():
                 continue
+            cp = SceneCheckpoint(ctx, sc, _video_ok)
+            previous = cp.record.get("trim") or {}
+            current_hash = digest(vid)
+            if previous.get("start") == start and previous.get("output") == current_hash:
+                continue
+            original = cp.stage / "original.mp4"
+            if previous.get("output") != current_hash or not original.exists():
+                shutil.copy2(vid, original)
             tmp = vid.with_name(vid.stem + "_trim.mp4")
             try:
-                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(vid), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(tmp)], check=True, timeout=120)
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(original), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(tmp)], check=True, timeout=120)
+                if not _video_ok(tmp):
+                    raise media.MediaError("trim gerou vídeo vazio ou ilegível")
+                output_hash = digest(tmp)
+                cp.record.update(sha256=output_hash, trim={"start": start, "output": output_hash})
+                # Journal before replacement: an interruption never silently reapplies a trim.
+                cp.save()
                 tmp.replace(vid)
                 self.log(job, f"cena {sc['idx'] + 1}: começa em {start:.1f}s (trim do editor)", step="visuals")
             except Exception as e:
                 tmp.unlink(missing_ok=True)
+                cp.record.update(sha256=digest(vid), trim=previous)
+                cp.save()
                 self.log(job, f"cena {sc['idx'] + 1}: falha no trim: {e}", "warn", "visuals")
+                raise
 
     def _apply_scene_media(self, job, ctx, sm):
         """Trocar Mídia: o arquivo que o usuário escolheu na linha do tempo substitui a cena (vence a busca)."""
@@ -738,6 +754,8 @@ def cleanup(cfg: dict) -> None:
             continue
         for p in d.iterdir():
             try:
+                if d == Path(cfg["work_dir"]) and p.is_dir() and (p / ".visual_checkpoints").exists():
+                    continue  # A paused/retryable production's durable scene files are not disposable cache.
                 newest = max([p.stat().st_mtime] + ([f.stat().st_mtime for f in p.rglob("*")] if p.is_dir() else []))
                 if newest >= limit:
                     continue

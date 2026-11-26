@@ -29,10 +29,25 @@ def _shots(dur: float, cuts: list[float], min_len: float = 0.5, max_n: int = 50)
 
 
 def slice_from_reference(runner, job, ctx, ref: dict) -> bool:
+    from visual_checkpoint import SceneCheckpoint
+    from visuals import _video_ok
     work = ctx["work"]
     urls = ref.get("urls") or []
     if not urls:
         return False
+    checkpoints = {sc["id"]: SceneCheckpoint(ctx, sc, _video_ok) for sc in ctx["scenes"]}
+    scenes, reused = [], 0
+    for sc in ctx["scenes"]:
+        cp = checkpoints[sc["id"]]
+        restored = cp.recover(ctx.get("assets") or [])
+        if restored:
+            cp.finish(runner, job, restored)
+            reused += 1
+        else:
+            scenes.append(sc)
+    if not scenes:
+        runner.update(job, wait_reason=f"Mídia: {reused}/{len(ctx['scenes'])} concluídas; todas reaproveitadas")
+        return True
     cache = Path(runner.cfg.get("cache_dir") or Path(__file__).resolve().parent / "cache") / "base"
     log = lambda m: runner.log(job, m, step="visuals")
     log("modo fatiador: usando as cenas do vídeo base")
@@ -60,7 +75,6 @@ def slice_from_reference(runner, job, ctx, ref: dict) -> bool:
                 log(f"narração original lida em {sum(1 for n in notes if n)} tomadas")
         except Exception as err:
             log(f"sem transcrição do vídeo base ({err})")
-    scenes = ctx["scenes"]
     runner.update(job, status="waiting_api", wait_reason="IA assistindo as tomadas do vídeo base")
     match = runner.api.call("ai_match_shots", job_id=job["id"], frames=frames,
                             scenes=[(((sc.get("visual_query") or "") + " — " + sc["narration"])[:1500]) for sc in scenes],
@@ -80,7 +94,9 @@ def slice_from_reference(runner, job, ctx, ref: dict) -> bool:
     runner.update(job, status="running", wait_reason=None)
     picks = match.get("pick") or []
     recent: list[int] = []
-    for n, sc in enumerate(scenes):
+    def cut_scene(n, sc):
+        cp = checkpoints[sc["id"]]
+        cp.begin()
         need = float(sc.get("duration_s") or 2.0)
         # A escolha da IA manda: só evita repetir a tomada anterior se a IA deu outra opção.
         ai = [i for i in (picks[n] if n < len(picks) else []) if 0 <= i < len(shots)]
@@ -95,12 +111,26 @@ def slice_from_reference(runner, job, ctx, ref: dict) -> bool:
         if b - a > need + 0.3:
             start = a + min(0.3, (b - a - need) / 2)
         start = max(0.0, min(start, dur - need - 0.05))
-        out = work / f"vid_{sc['idx']:03d}.mp4"
+        out = cp.stage / f"vid_{sc['idx']:03d}.mp4"
         short = (b - a) < need
         if short:  # tomada mais curta que a fala: repete só essa tomada (não invade a próxima cena)
             start = a + 0.05
         src = ["-ss", f"{start:.3f}", "-i", str(base)] if short else ["-ss", f"{start:.3f}", "-i", str(base)]
         media.run(["ffmpeg", "-y", *src, "-t", f"{need + 0.2:.3f}", "-an", *(["-vf", blur] if blur else []),
                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(out)])
+        cp.capture(out, asset={"production_id": ctx["prod"]["id"], "kind": "video", "source": "youtube",
+                              "source_url": urls[0], "local_path": str(work / out.name), "description": sc.get("visual_query")})
+        cp.finish(runner, job, out)
         runner.log(job, f"cena {sc['idx'] + 1}: tomada {idx} ({start:.1f}s do vídeo base)", step="visuals")
+    failures = []
+    for n, sc in enumerate(scenes):
+        try:
+            cut_scene(n, sc)
+        except Exception as exc:
+            checkpoints[sc["id"]].fail(exc)
+            failures.append(f"cena {sc['idx'] + 1}: {exc}")
+            runner.log(job, failures[-1], "error", "visuals")
+        runner.update(job, wait_reason=f"Mídia: {reused + n + 1 - len(failures)}/{len(ctx['scenes'])} concluídas; {len(failures)} falhas")
+    if failures:
+        raise RuntimeError("Etapa 5 incompleta: " + "; ".join(failures))
     return True

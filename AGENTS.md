@@ -18,5 +18,6 @@
 - agent/audit.py compares the final MP4 (forensics) with the v2 reference in 7 dimensions without any fidelity score, and step_validate re-renders only failing scenes (max 2 attempts) by invalidating their clip cache; results go in productions.validation.audit (no schema change).
 
 - Visual selection runs bounded scene workers with scene-owned files and a shared FFmpeg semaphore; collect failures before advancing so an incomplete scene cannot masquerade as success.
+- Automatic/manual/reference Stage 5 selections use per-scene atomic local journals and staging, fingerprinted inputs and media hashes; publish valid replacements before removing obsolete media, resume unfinished registration without repeating downloads, and journal trims so resume cannot cut a clip twice.
 - Agent HTTP sessions are thread-local; concurrent scene requests must never share a mutable requests.Session.
 - Script refinement is optional and limited to one repair, retaining the first completed script on failure; rate-limited key pools fall through instead of repeating exhausted keys.
