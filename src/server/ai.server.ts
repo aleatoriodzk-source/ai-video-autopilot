@@ -219,7 +219,8 @@ async function geminiOne<T>(opts: AiOpts, key: string): Promise<{ data: T; usage
     if (m) parts.push({ inline_data: { mime_type: m[1], data: m[2] } });
   }
   // flash-lite vive sobrecarregado (503); tenta flash primeiro e alterna se oscilar
-  const models = [process.env["GEMINI_MODEL"], "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"].filter(Boolean) as string[];
+  // modelos 2.5/3.5-flash devolvem 404 para contas novas; usar apenas os disponíveis no catálogo da chave
+  const models = [process.env["GEMINI_MODEL"], "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"].filter(Boolean) as string[];
   let res: Response | undefined;
   for (const model of [...new Set(models)].slice(0, 2)) {
     res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
