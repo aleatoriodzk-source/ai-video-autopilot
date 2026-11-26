@@ -18,7 +18,7 @@ export type Usage = { input_tokens: number; output_tokens: number; total_tokens:
 
 export type ProviderId = "gemini" | "openai" | "anthropic" | "lovable";
 export type AiKeys = Partial<Record<"gemini" | "openai" | "anthropic", string | undefined>>;
-type AiOpts = { system: string; user: string; schemaName: string; schema: Record<string, unknown>; images?: string[] };
+type AiOpts = { system: string; user: string; schemaName: string; schema: Record<string, unknown>; images?: string[]; timeoutMs?: number };
 
 const RETRY = new Set([408, 429, 500, 502, 503, 504, 529]);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -188,7 +188,7 @@ async function geminiJson<T>(opts: AiOpts, key: string): Promise<{ data: T; usag
       return await geminiOne<T>(opts, candidate);
     } catch (e) {
       last = e;
-      if (!(e instanceof AiError) || ![429, 503, 500, 403].includes(e.status)) throw e;
+      if (!(e instanceof AiError) || ![429, 503, 500, 403, 504].includes(e.status)) throw e;
     }
   }
   throw last;
@@ -200,7 +200,7 @@ export async function geminiStatus(key: string): Promise<{ last4: string; state:
   return Promise.all(splitKeys(key).map(async (k) => {
     const last4 = k.slice(-4);
     try {
-      await geminiOne({ system: "JSON.", user: "ok=true", schemaName: "t", schema }, k);
+      await geminiOne({ system: "JSON.", user: "ok=true", schemaName: "t", schema, timeoutMs: 8_000 }, k);
       return { last4, state: "ok" as const, msg: "Pronta" };
     } catch (e) {
       const m = (e as Error).message;
@@ -218,23 +218,29 @@ async function geminiOne<T>(opts: AiOpts, key: string): Promise<{ data: T; usage
     const m = /^data:([^;]+);base64,(.*)$/.exec(url);
     if (m) parts.push({ inline_data: { mime_type: m[1], data: m[2] } });
   }
-  // flash-lite vive sobrecarregado (503); tenta flash primeiro e alterna se oscilar
-  // modelos 2.5/3.5-flash devolvem 404 para contas novas; usar apenas os disponíveis no catálogo da chave
-  const models = [process.env["GEMINI_MODEL"], "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"].filter(Boolean) as string[];
+  // 3.5-flash-lite responde em ~1s nas 3 chaves; 3.8-flash/flash-latest oscilam entre 503 e travas de 20s+
+  // modelos 2.5/1.5/2.0-flash devolvem 404 para contas novas; usar apenas os disponíveis no catálogo da chave
+  const models = [process.env["GEMINI_MODEL"], "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-lite-latest"].filter(Boolean) as string[];
   let res: Response | undefined;
   for (const model of [...new Set(models)].slice(0, 2)) {
-    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: opts.system }] },
-        contents: [{ role: "user", parts }],
-        generationConfig: { responseMimeType: "application/json", responseJsonSchema: opts.schema },
-      }),
-    });
+    try {
+      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: opts.system }] },
+          contents: [{ role: "user", parts }],
+          generationConfig: { responseMimeType: "application/json", responseJsonSchema: opts.schema },
+        }),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 90_000),
+      });
+    } catch {
+      res = undefined; // timeout ou queda de conexão: tenta o próximo modelo
+      continue;
+    }
     if (res.ok || ![503, 500, 404].includes(res.status)) break;
   }
-  if (!res) throw new AiError(503, "Nenhum modelo Gemini disponível");
+  if (!res) throw new AiError(504, "Gemini não respondeu dentro do prazo");
   if (!res.ok) throw new AiError(res.status, `Gemini respondeu ${res.status}: ${(await res.text()).slice(0, 400)}`);
   const j = (await res.json()) as any;
   const text = (j.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("");
@@ -251,7 +257,7 @@ export async function testProvider(p: "gemini" | "openai" | "anthropic" | "eleve
     return;
   }
   const schema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false };
-  const o: AiOpts = { system: "Responda em JSON.", user: "Responda ok=true.", schemaName: "teste", schema };
+  const o: AiOpts = { system: "Responda em JSON.", user: "Responda ok=true.", schemaName: "teste", schema, timeoutMs: 8_000 };
   if (p === "gemini") await geminiJson(o, key);
   else if (p === "openai") await openaiJson(o, key);
   else await claudeJson(o, key);
