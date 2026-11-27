@@ -23,7 +23,7 @@ import requests
 import media
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 REVIEWABLE = {"topic", "script", "narration", "visuals", "scenes", "captions", "render"}
 STEPS = ["analyze", "topic", "script", "narration", "visuals", "scenes", "captions", "audio", "render", "validate"]
 
@@ -542,6 +542,9 @@ class Runner:
         if not mix and ctx["h"] > ctx["w"]:
             mix = ["9:16", "9:16", "3:4", "9:16", "1:1"]  # sem tira 16:9 minúscula  # sem DNA de proporções: alterna para não ficar monótono
         frame = (ps.get("scene_frames") or {}).get(str(sc.get("idx"))) or sc.get("frame") or (mix[sc["idx"] % len(mix)] if mix else None)
+        if ctx["h"] > ctx["w"] and ps.get("format", "short") != "long":
+            from selection_rules import vertical_frames
+            frame = vertical_frames(ctx["scenes"], mix, ps.get("scene_frames")).get(sc["idx"], frame)
         if vid.exists():
             cut = float(ps.get("cut_seconds") or 0)
             if self._plan(ctx)["profile_used"]:

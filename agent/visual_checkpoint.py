@@ -35,11 +35,10 @@ class SceneCheckpoint:
         ps = ctx["prod"].get("settings") or {}
         # Generated asset IDs and worker counters are outputs, not selection inputs.
         inputs = {"production": ctx["prod"]["id"], "scene": {k: scene.get(k) for k in
-                  ("id", "idx", "narration", "visual_query", "visual_description", "duration_s", "frame")},
+                  ("id", "idx", "narration", "visual_query")},
                   "requested_asset": requested, "settings": {k: ps.get(k) for k in
-                  ("source_mode", "source_urls", "scene_media", "image_only", "video_only", "media_rule", "ref_platform", "format")},
-                  "visuals": ctx["settings"]["visuals"],
-                  "size": [ctx["w"], ctx["h"]], "topic": ctx["prod"].get("topic")}
+                  ("source_mode", "scene_media", "image_only", "format")},
+                  "vertical": ctx["h"] > ctx["w"], "topic": ctx["prod"].get("topic")}
         if ps.get("source_mode") == "reference":
             ref = ctx.get("source_reference") or {}
             inputs["reference"] = {"id": ref.get("id"), "urls": ref.get("urls"), "base_captions": ps.get("base_captions")}
@@ -89,9 +88,14 @@ class SceneCheckpoint:
                 if path.is_file() and digest(path) == self.record.get("sha256") and self.valid(path):
                     return path
         # Adopt only a published legacy scene, never an unregistered leftover download.
-        if not self.path.exists() and self.scene.get("status") == "visual_ok" and self.scene.get("asset_id"):
+        # Disco + banco: cena publicada (visual_ok + asset do próprio arquivo) é reaproveitada mesmo sem journal
+        # ou com journal de versão anterior — evita rebaixar dezenas de cenas prontas e duplicar assets.
+        if self.scene.get("status") == "visual_ok" and self.scene.get("asset_id"):
             asset = next((a for a in assets if a["id"] == self.scene["asset_id"]), None)
             if asset:
+                if not self.matches:
+                    self.record.update(state="pending", attempts=0)
+                    self.matches = True
                 for name in (f"vid_{self.scene['idx']:03d}.mp4", f"img_{self.scene['idx']:03d}.jpg"):
                     path = self.work / name
                     if asset.get("local_path") == str(path) and path.is_file() and self.valid(path):

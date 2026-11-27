@@ -342,6 +342,8 @@ def write_ass(cues: list[dict], w: int, h: int, out: Path, font: str = "Arial Bl
         anim = clone.get("animation") or "pop"
         if clone.get("font_weight") == "regular":
             font = "Montserrat"
+    from selection_rules import contrast_highlight
+    hi = contrast_highlight(main, hi)  # destaque precisa ser perceptível no celular
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}

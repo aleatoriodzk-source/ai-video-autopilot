@@ -6,6 +6,7 @@ import subprocess
 import json
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -742,16 +743,20 @@ def _web_images_raw(q: str) -> list[dict]:
             time.sleep(1.0)
         r = requests.get("https://www.bing.com/images/async", params={"q": tq, "first": 0, "count": 35, "mmasync": 1, "setlang": "pt-br", "cc": "BR"},
                          headers={**h, "Accept-Language": "pt-BR,pt;q=0.9"}, timeout=30)
-        out = []
-        for u in dict.fromkeys(_h.unescape(x) for x in re.findall(r'murl&quot;:&quot;(.*?)&quot;', r.text)):
-            out.append({"id": f"web:{u[-80:]}", "url": u, "page": None, "text": tq})
+        out, seen_u = [], set()
+        # Primeiro os resultados com título/página reais (permitem filtrar homônimos); depois os sem metadado.
         for raw in re.findall(r'm="(\{.*?\})"', r.text):
             try:
                 d = json.loads(_h.unescape(raw))
             except Exception:
                 continue
-            if d.get("murl"):
-                out.append({"id": f"web:{d['murl'][-80:]}", "url": d["murl"], "page": d.get("purl"), "text": d.get("t", "")})
+            if d.get("murl") and d["murl"] not in seen_u:
+                seen_u.add(d["murl"])
+                out.append({"id": f"web:{d['murl'][-80:]}", "url": d["murl"], "page": d.get("purl"), "text": " ".join(x for x in (d.get("t"), d.get("desc"), d.get("purl")) if x)})
+        for u in dict.fromkeys(_h.unescape(x) for x in re.findall(r'murl&quot;:&quot;(.*?)&quot;', r.text)):
+            if u not in seen_u:
+                seen_u.add(u)
+                out.append({"id": f"web:{u[-80:]}", "url": u, "page": None, "text": ""})
         if out:
             return out[:20]
     raise RuntimeError("busca de imagens na web indisponível agora")
@@ -763,11 +768,9 @@ def scene_frame(sc: dict, prod: dict) -> str:
     if ps.get("format", "short") == "long":
         return "16:9"
     mix = [f for f in (ps.get("frame_mix") or []) if f in ("9:16", "16:9", "1:1", "3:4")]
-    if sc.get("frame"):
-        return sc["frame"]
-    if mix:
-        return mix[sc.get("idx", 0) % len(mix)]
-    return ["9:16", "16:9", "9:16", "1:1"][sc.get("idx", 0) % 4]
+    from selection_rules import vertical_frames
+    scenes = prod.get("_scenes") or [sc]
+    return vertical_frames(scenes, mix, ps.get("scene_frames")).get(sc.get("idx", 0), "9:16")
 
 
 def _video_ok(path: Path) -> bool:
@@ -827,27 +830,98 @@ def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
     vout.unlink(missing_ok=True)
     if video_only:
         runner.log(job, f"cena {sc['idx'] + 1}: vídeos esgotados — fallback para foto HD", "warn", "visuals")
-    out = work / f"img_{sc['idx']:03d}.jpg"
+    return pick_web_image(runner, job, q, work, sc, prod, recent, window)
+
+
+_LANDSCAPE_LOCK = threading.Lock()
+
+
+def _img_dims(path: Path):
     try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return (0, 0)
+
+
+def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool = True):
+    """Foto HD: buscas progressivas, rejeita homônimos pelo título/página e prioriza proporção vertical em 9:16."""
+    from selection_rules import context_category, progressive_queries, result_ok, result_score, aspect_class, landscape_budget
+    topic = prod.get("topic") or prod.get("title") or ""
+    names = [n for n in dict.fromkeys(proper_names(q)) if len(n) > 2]
+    cat = context_category(topic, sc.get("narration") or "", q)
+    ps = prod.get("settings") or {}
+    w, h = (1080, 1920) if ps.get("format", "short") != "long" and (prod.get("aspect") or "9:16") != "16:9" else (1920, 1080)
+    vertical = h > w
+    hook = sc.get("idx", 0) == 0
+    out = work / f"img_{sc['idx']:03d}.jpg"
+    landscape_backup = None
+    t0 = time.time()
+    for n_q, qq in enumerate(progressive_queries(q, names, cat, proper_names(topic)[:2])):
+        try:
+            cands = web_images(qq)
+        except Exception as e:
+            runner.log(job, f"cena {sc['idx'] + 1}: busca '{qq}' indisponível — {str(e)[:120]}", "warn", "visuals")
+            continue
+        ranked, rejected = [], 0
+        for c in cands:
+            ok, why = result_ok(c.get("text") or "", names, cat)
+            if not ok:
+                rejected += 1
+                continue
+            ranked.append(c)
+        ranked.sort(key=lambda c: -result_score(c.get("text") or "", names, cat))
         tried = 0
-        for c in web_images(q):
+        for c in ranked:
             if c["id"] in recent[-window * 3:] or tried >= 4:
                 continue
             tried += 1
+            tmp = work / f"img_{sc['idx']:03d}_cand.jpg"
             try:
-                _download(c["url"], out)
+                _download(c["url"], tmp)
             except Exception:
                 continue
-            # Foto da web: sem IA de visão (lenta). Só confere tamanho/resolução mínima.
-            if not _img_ok(out):
+            if not _img_ok(tmp):
                 recent.append(c["id"])
+                tmp.unlink(missing_ok=True)
                 continue
-            aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "source_url": c["page"],
-                                  "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c["text"] or "web")[:200], "local_path": str(out), "description": q})["id"]
-            return {"id": aid, "key": c["id"]}
-    except Exception as e:
-        runner.log(job, f"imagens web: {e}", "warn", "visuals")
+            cls = aspect_class(*_img_dims(tmp))
+            if vertical and cls == "16:9":
+                # Horizontal só como exceção: nunca no hook; guarda como reserva e procura vertical/quadrada.
+                if landscape_backup is None and not hook:
+                    landscape_backup = (tmp.replace(work / f"img_{sc['idx']:03d}_land.jpg"), c, qq)
+                else:
+                    tmp.unlink(missing_ok=True)
+                continue
+            tmp.replace(out)
+            runner.log(job, f"cena {sc['idx'] + 1}: foto aprovada ({cls}) busca '{qq}' [{n_q + 1}ª], {rejected} homônimos rejeitados, {time.time() - t0:.1f}s", step="visuals")
+            if landscape_backup:
+                landscape_backup[0].unlink(missing_ok=True)
+            return _register_img(runner, prod, out, c, q)
+        if rejected:
+            runner.log(job, f"cena {sc['idx'] + 1}: '{qq}' — {rejected} resultados de outra pessoa/categoria rejeitados", step="visuals")
+    if landscape_backup:
+        counter = prod.setdefault("_landscape_used", [0])
+        total = len(prod.get("_scenes") or []) or 16
+        with _LANDSCAPE_LOCK:
+            allowed = counter[0] < landscape_budget(total)
+            if allowed:
+                counter[0] += 1
+        if allowed or not strict:
+            path, c, qq = landscape_backup
+            path.replace(out)
+            runner.log(job, f"cena {sc['idx'] + 1}: exceção 16:9 usada (sem alternativa vertical para '{qq}')", "warn", "visuals")
+            return _register_img(runner, prod, out, c, q)
+        landscape_backup[0].unlink(missing_ok=True)
+    runner.log(job, f"cena {sc['idx'] + 1}: nenhuma foto relevante do assunto ({cat or 'sem categoria'}) após buscas progressivas", "warn", "visuals")
     return None
+
+
+def _register_img(runner, prod, out, c, q):
+    aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "source_url": c["page"],
+                          "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c.get("text") or "web")[:200], "local_path": str(out), "description": q})["id"]
+    return {"id": aid, "key": c["id"]}
 
 
 _HOOK = r"\b(revela|revelou|segredo|segredos|que ninguém notou|ninguém|nunca|jamais|mexa|com|você|voce|não|nao|sabia|verdade|incrível|incrivel|chocante|mais forte|top \d+|\d+|o|a|os|as|de|do|da|dos|das|que|por|isso|quem|como|porque|why|the|of|secret|nobody|noticed)\b"
@@ -1116,6 +1190,8 @@ def pick_visuals(runner, job, ctx) -> None:
     progress_lock = threading.Lock()
     completed = [0]
     workers = max(1, min(4, int(runner.cfg.get("visual_workers", 4))))
+    prod["_scenes"] = ctx["scenes"]
+    prod.setdefault("_landscape_used", [0])
     def valid(path):
         return _video_ok(path) if path.suffix == ".mp4" else _img_ok(path)
     checkpoints = {sc["id"]: SceneCheckpoint(ctx, sc, valid) for sc in ctx["scenes"]}
@@ -1287,16 +1363,7 @@ def pick_visuals(runner, job, ctx) -> None:
         if not chosen:
             # Garantia final (zero tela preta): primeira foto HD do protagonista, sem validação de IA.
             try:
-                for c in web_images(q0)[:8]:
-                    try:
-                        _download(c["url"], out)
-                    except Exception:
-                        continue
-                    if _img_ok(out):
-                        aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "source_url": c["page"],
-                                              "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c["text"] or "web")[:200], "local_path": str(out), "description": q0})["id"]
-                        chosen = {"id": aid, "key": c["id"] + f":{sc['idx']}"}
-                        break
+                chosen = pick_web_image(runner, job, q0, work, sc, prod, _Recent(), window, strict=False)
             except Exception as e:
                 runner.log(job, f"foto de garantia: {e}", "warn", "visuals")
         with state_lock:

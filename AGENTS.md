@@ -21,3 +21,5 @@
 - Automatic/manual/reference Stage 5 selections use per-scene atomic local journals and staging, fingerprinted inputs and media hashes; publish valid replacements before removing obsolete media, resume unfinished registration without repeating downloads, and journal trims so resume cannot cut a clip twice.
 - Agent HTTP sessions are thread-local; concurrent scene requests must never share a mutable requests.Session.
 - Script refinement is optional and limited to one repair, retaining the first completed script on failure; rate-limited key pools fall through instead of repeating exhausted keys.
+
+- Etapa 5 selection rules (relevance/homonyms, progressive queries, 9:16 frame budget, caption contrast) live in agent/selection_rules.py; checkpoints also adopt scenes published as visual_ok with a valid local file — avoids re-downloading finished scenes after signature changes.
