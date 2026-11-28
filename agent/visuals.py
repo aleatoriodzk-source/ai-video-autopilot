@@ -677,7 +677,7 @@ def google_images(q: str) -> list[dict]:
         if "gstatic.com" in url or url in seen or ww < 600:
             continue
         seen.add(url)
-        out.append({"id": f"web:{url[-80:]}", "url": url.replace("\\u003d", "=").replace("\\u0026", "&"), "page": None, "text": q})
+        out.append({"id": f"web:{url[-80:]}", "url": url.replace("\\u003d", "=").replace("\\u0026", "&"), "page": None, "text": ""})
         if len(out) >= 20:
             break
     return out
@@ -741,8 +741,18 @@ def _web_images_raw(q: str) -> list[dict]:
     for i, tq in enumerate([t for t in dict.fromkeys(tries) if t][:3]):
         if i:
             time.sleep(1.0)
-        r = requests.get("https://www.bing.com/images/async", params={"q": tq, "first": 0, "count": 35, "mmasync": 1, "setlang": "pt-br", "cc": "BR"},
-                         headers={**h, "Accept-Language": "pt-BR,pt;q=0.9"}, timeout=30)
+        r = None
+        for ep, extra in (("https://www.bing.com/images/search", {"form": "HDRSC2", "adlt": "strict"}), ("https://www.bing.com/images/async", {"count": 35})):
+            try:
+                r = requests.get(ep, params={"q": tq, "first": 0, "setlang": "pt-br", "cc": "BR", **extra},
+                                 headers={**h, "Accept-Language": "pt-BR,pt;q=0.9"}, timeout=20)
+            except requests.RequestException:
+                r = None
+                continue
+            if r.status_code == 200 and 'm="{' in r.text:
+                break
+        if r is None:
+            continue
         out, seen_u = [], set()
         # Primeiro os resultados com título/página reais (permitem filtrar homônimos); depois os sem metadado.
         for raw in re.findall(r'm="(\{.*?\})"', r.text):
@@ -753,10 +763,6 @@ def _web_images_raw(q: str) -> list[dict]:
             if d.get("murl") and d["murl"] not in seen_u:
                 seen_u.add(d["murl"])
                 out.append({"id": f"web:{d['murl'][-80:]}", "url": d["murl"], "page": d.get("purl"), "text": " ".join(x for x in (d.get("t"), d.get("desc"), d.get("purl")) if x)})
-        for u in dict.fromkeys(_h.unescape(x) for x in re.findall(r'murl&quot;:&quot;(.*?)&quot;', r.text)):
-            if u not in seen_u:
-                seen_u.add(u)
-                out.append({"id": f"web:{u[-80:]}", "url": u, "page": None, "text": ""})
         if out:
             return out[:20]
     raise RuntimeError("busca de imagens na web indisponível agora")
@@ -846,11 +852,12 @@ def _img_dims(path: Path):
 
 
 def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool = True):
-    """Foto HD: buscas progressivas, rejeita homônimos pelo título/página e prioriza proporção vertical em 9:16."""
-    from selection_rules import context_category, progressive_queries, result_ok, result_score, aspect_class, landscape_budget
+    """Foto HD com relevância obrigatória: coleta candidatos de buscas ligadas à cena, rejeita comercial/homônimo/contexto
+    errado pelo metadado ANTES de baixar, compara todos (exato > genérico, maior score) e só então baixa o melhor."""
+    from selection_rules import context_category, scene_context, scene_queries, relevance, aspect_class, landscape_budget
     topic = prod.get("topic") or prod.get("title") or ""
-    names = [n for n in dict.fromkeys(proper_names(q)) if len(n) > 2]
-    cat = context_category(topic, sc.get("narration") or "", q)
+    ctx = scene_context(sc, q)
+    cat = context_category(topic, sc.get("narration") or "", ctx["query"]) if ctx["names"] else None
     ps = prod.get("settings") or {}
     w, h = (1080, 1920) if ps.get("format", "short") != "long" and (prod.get("aspect") or "9:16") != "16:9" else (1920, 1080)
     vertical = h > w
@@ -858,49 +865,56 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
     out = work / f"img_{sc['idx']:03d}.jpg"
     landscape_backup = None
     t0 = time.time()
-    for n_q, qq in enumerate(progressive_queries(q, names, cat, proper_names(topic)[:2])):
+    pool, seen_ids, reasons = [], set(), {}
+    queries = scene_queries(ctx, q)
+    for n_q, qq in enumerate(queries):
         try:
             cands = web_images(qq)
         except Exception as e:
             runner.log(job, f"cena {sc['idx'] + 1}: busca '{qq}' indisponível — {str(e)[:120]}", "warn", "visuals")
             continue
-        ranked, rejected = [], 0
         for c in cands:
-            ok, why = result_ok(c.get("text") or "", names, cat)
-            if not ok:
-                rejected += 1
+            if c["id"] in seen_ids or c["id"] in recent[-window * 3:]:
                 continue
-            ranked.append(c)
-        ranked.sort(key=lambda c: -result_score(c.get("text") or "", names, cat))
-        tried = 0
-        for c in ranked:
-            if c["id"] in recent[-window * 3:] or tried >= 4:
+            seen_ids.add(c["id"])
+            r = relevance(c, ctx, cat)
+            if not r["ok"]:
+                reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
                 continue
-            tried += 1
-            tmp = work / f"img_{sc['idx']:03d}_cand.jpg"
-            try:
-                _download(c["url"], tmp)
-            except Exception:
-                continue
-            if not _img_ok(tmp):
-                recent.append(c["id"])
+            pool.append((0 if r["match"] == "exact" else 1, -r["score"], n_q, c, r, qq))
+        # Para cedo só com candidatos exatos suficientes; senão continua comparando nas próximas buscas.
+        if sum(1 for x in pool if x[0] == 0) >= 3:
+            break
+    if reasons:
+        runner.log(job, f"cena {sc['idx'] + 1}: candidatos rejeitados por motivo — " + ", ".join(f"{k}={v}" for k, v in sorted(reasons.items())), step="visuals")
+    pool.sort(key=lambda x: x[:3])
+    tried = 0
+    for _, _, n_q, c, r, qq in pool:
+        if tried >= 6:
+            break
+        tried += 1
+        tmp = work / f"img_{sc['idx']:03d}_cand.jpg"
+        try:
+            _download(c["url"], tmp)
+        except Exception:
+            continue
+        if not _img_ok(tmp):
+            recent.append(c["id"])
+            tmp.unlink(missing_ok=True)
+            continue
+        cls = aspect_class(*_img_dims(tmp))
+        if vertical and cls == "16:9":
+            # Horizontal só como exceção: nunca no hook; guarda como reserva e procura vertical/quadrada.
+            if landscape_backup is None and not hook:
+                landscape_backup = (tmp.replace(work / f"img_{sc['idx']:03d}_land.jpg"), c, qq, r)
+            else:
                 tmp.unlink(missing_ok=True)
-                continue
-            cls = aspect_class(*_img_dims(tmp))
-            if vertical and cls == "16:9":
-                # Horizontal só como exceção: nunca no hook; guarda como reserva e procura vertical/quadrada.
-                if landscape_backup is None and not hook:
-                    landscape_backup = (tmp.replace(work / f"img_{sc['idx']:03d}_land.jpg"), c, qq)
-                else:
-                    tmp.unlink(missing_ok=True)
-                continue
-            tmp.replace(out)
-            runner.log(job, f"cena {sc['idx'] + 1}: foto aprovada ({cls}) busca '{qq}' [{n_q + 1}ª], {rejected} homônimos rejeitados, {time.time() - t0:.1f}s", step="visuals")
-            if landscape_backup:
-                landscape_backup[0].unlink(missing_ok=True)
-            return _register_img(runner, prod, out, c, q)
-        if rejected:
-            runner.log(job, f"cena {sc['idx'] + 1}: '{qq}' — {rejected} resultados de outra pessoa/categoria rejeitados", step="visuals")
+            continue
+        tmp.replace(out)
+        runner.log(job, f"cena {sc['idx'] + 1}: foto aprovada ({cls}) busca '{qq}' [{n_q + 1}ª], relevância {r['reason']}, {len(pool)} candidatos válidos comparados, {time.time() - t0:.1f}s", step="visuals")
+        if landscape_backup:
+            landscape_backup[0].unlink(missing_ok=True)
+        return _register_img(runner, prod, out, c, q, r)
     if landscape_backup:
         counter = prod.setdefault("_landscape_used", [0])
         total = len(prod.get("_scenes") or []) or 16
@@ -909,18 +923,19 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
             if allowed:
                 counter[0] += 1
         if allowed or not strict:
-            path, c, qq = landscape_backup
+            path, c, qq, r = landscape_backup
             path.replace(out)
-            runner.log(job, f"cena {sc['idx'] + 1}: exceção 16:9 usada (sem alternativa vertical para '{qq}')", "warn", "visuals")
-            return _register_img(runner, prod, out, c, q)
+            runner.log(job, f"cena {sc['idx'] + 1}: exceção 16:9 usada (sem alternativa vertical para '{qq}'), relevância {r['reason']}", "warn", "visuals")
+            return _register_img(runner, prod, out, c, q, r)
         landscape_backup[0].unlink(missing_ok=True)
-    runner.log(job, f"cena {sc['idx'] + 1}: nenhuma foto relevante do assunto ({cat or 'sem categoria'}) após buscas progressivas", "warn", "visuals")
+    runner.log(job, f"cena {sc['idx'] + 1}: nenhuma foto relevante ({cat or 'sem categoria'}) após {len(queries)} buscas ligadas à cena; sem aprovação por falta de opção", "warn", "visuals")
     return None
 
 
-def _register_img(runner, prod, out, c, q):
+def _register_img(runner, prod, out, c, q, rel=None):
+    meta = {"selection": {"reason": rel["reason"], "score": rel["score"], "match": rel["match"]}} if rel else {}
     aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "source_url": c["page"],
-                          "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c.get("text") or "web")[:200], "local_path": str(out), "description": q})["id"]
+                          "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c.get("text") or "web")[:200], "local_path": str(out), "description": q, "meta": meta})["id"]
     return {"id": aid, "key": c["id"]}
 
 
@@ -955,7 +970,7 @@ def _anchor(sc: dict) -> str:
 
 def _clean_q(q: str, topic: str = "") -> str:
     """Busca concreta: nomes próprios + até 3 substantivos; nada de frase poética da narração."""
-    names = proper_names(q) or proper_names(topic)[:2]
+    names = proper_names(q)  # nunca herda palavras do título ("Copas", "Mundo") como se fossem nomes
     q = re.sub(r"\b(19|20)\d{2}\b", " ", q)  # anos poluem a busca
     words = [w for w in re.sub(r"[^\wÀ-ÿ ]", " ", q).split() if not w.isdigit() if w.lower() not in _STOP and w.lower() not in _VAGUE and len(w) > 2]
     rest = [w for w in words if not any(w.lower() in n.lower() for n in names)][:3 if not names else 2]

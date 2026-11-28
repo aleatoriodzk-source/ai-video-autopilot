@@ -115,7 +115,8 @@ def test_video_exception_falls_back_to_hd_image_same_query(tmp_path, monkeypatch
     monkeypatch.setattr(visuals, "_download", lambda url, out: Image.new("RGB", (720, 480), "gray").save(out))
     chosen = visuals._web_pick(runner, {}, "Pessoa arquivo", tmp_path, ctx["scenes"][0], ctx["prod"], [], 4, set())
     assert chosen["id"] == "asset-0"
-    assert queries == ["Pessoa arquivo"]
+    # buscas partem da cena original e nunca abandonam a entidade
+    assert queries[0] == ctx["scenes"][0]["visual_query"] and all("Pessoa0" in q for q in queries)
     assert visuals._img_ok(tmp_path / "img_000.jpg")
 
 

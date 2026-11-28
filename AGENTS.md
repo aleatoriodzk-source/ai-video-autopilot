@@ -23,3 +23,4 @@
 - Script refinement is optional and limited to one repair, retaining the first completed script on failure; rate-limited key pools fall through instead of repeating exhausted keys.
 
 - Etapa 5 selection rules (relevance/homonyms, progressive queries, 9:16 frame budget, caption contrast) live in agent/selection_rules.py; checkpoints also adopt scenes published as visual_ok with a valid local file — avoids re-downloading finished scenes after signature changes.
+- Stage 5 web photos must pass selection_rules.relevance (commercial/watermark/off-category gates, entity surname or name+context, historical conflict check) before download; candidates from scene_queries are compared (exact > generic > score) and the reason is stored in assets.meta.selection — a downloaded HD file is never proof of relevance. Queries never borrow words from the video title.

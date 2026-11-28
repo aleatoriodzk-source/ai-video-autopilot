@@ -129,3 +129,216 @@ def contrast_highlight(main: str, hi: str) -> str:
     if dist < 150:
         return "&H0000E6FF" if a[0] > 128 else "&H0000D7FF"
     return hi
+
+
+# ---------------------------------------------------------------------------
+# Etapa 5 v2: relevância obrigatória (entidade + contexto), bloqueio comercial e buscas que preservam a cena.
+# Nenhuma mídia é aprovada só por baixar/ter resolução: sem relevância comprovada pelo metadado, é rejeitada.
+# ---------------------------------------------------------------------------
+from urllib.parse import urlparse
+
+# Domínios de varejo/marketplace/stock com marca d'água (extensível). Notícias, emissoras e arquivos não entram aqui.
+COMMERCIAL_DOMAINS = (
+    "amazon.", "mercadolivre", "mercadolibre", "aliexpress", "alibaba", "shopee", "ebay.", "etsy.", "magazineluiza", "magalu",
+    "americanas.", "submarino.", "casasbahia", "pontofrio", "extra.com.br", "carrefour", "walmart", "target.com", "netshoes",
+    "centauro.", "dafiti", "zattini", "lojasrede", "lojasrenner", "riachuelo", "cea.com.br", "farm.com", "nicekicks", "nike.com",
+    "adidas.", "footlocker", "stockx", "goat.com", "kabum", "boticario", "natura.", "sephora", "belezanaweb", "epocacosmeticos",
+    "drogasil", "drogaraia", "paguemenos", "prints4u", "redbubble", "teepublic", "zazzle", "displate", "posterstore",
+    "allposters", "society6", "auctions.yahoo", "rakuten", "temu.", "shein.", "wish.com", "olx.", "enjoei", "elo7",
+    "toneop", "healthjade", "uindex", "uplarn", "gospeldown",
+)
+WATERMARK_DOMAINS = ("freepik.", "shutterstock.", "istockphoto.", "alamy.", "dreamstime.", "depositphotos.", "123rf.",
+                     "stock.adobe.", "canstockphoto.", "bigstockphoto.", "vectorstock.", "agefotostock.")
+# Sinais de página de produto na URL e no texto (preço, SKU, carrinho...).
+_PRODUCT_URL = re.compile(r"(?i)(/produto|/product|/products/|/p$|/p/|/dp/|/item/|/itm/|/sku|/comprar|/shop/|/loja/|/store/|/cart|/checkout|[?&](sku|pid|productid)=|/auction/)")
+_COMMERCE_TXT = re.compile(r"(?i)\b(comprar|compre|pre[çc]o|frete|parcel|em estoque|sku|carrinho|oferta|promo[çc][ãa]o|desconto|r\$|us\$|buy now|add to cart|shop now|free shipping|for sale|price|perfume|col[ôo]nia|deo col[ôo]nia|cosm[ée]tico|maquiagem|batom|shampoo|t[êe]nis|sneakers?|air max|cal[çc]ados?|bolsas?|vestido|camiseta|tempero|canela|cinnamon|suplemento|receita|recipe|p[ôo]ster|poster|print|canvas|quadro decorativo|wallpaper|papel de parede)\b")
+# Conteúdo fora de categoria para pessoas reais / esporte / TV.
+_OFFTOPIC_TXT = re.compile(r"(?i)\b(anime|mang[áa]|cosplay|videogame|video game|jogo de|gameplay|steam|playstation|xbox|nintendo|library of ruina|fanart|fan art|artstation|ilustra[çc][ãa]o|cartoon|desenho|estudo b[íi]blico|b[íi]blia|ap[óo]stolo|pregador|padre|igreja|vers[íi]culo|xvideos|porn|nudist|nudista|meme template|clipart|vetor|vector|logo png|png transparente)\b")
+
+# Seleções/países e clubes: contexto histórico (não pessoa). pt e en.
+TEAMS = {
+    "brasil": ("brasil", "brazil", "selecao brasileira", "amarelinha"), "argentina": ("argentina",), "franca": ("franca", "france", "frança"),
+    "alemanha": ("alemanha", "germany", "deutschland"), "camaroes": ("camaroes", "cameroon", "camarões"), "italia": ("italia", "italy"),
+    "espanha": ("espanha", "spain"), "inglaterra": ("inglaterra", "england"), "holanda": ("holanda", "netherlands"),
+    "portugal": ("portugal",), "uruguai": ("uruguai", "uruguay"), "mexico": ("mexico",), "japao": ("japao", "japan"),
+    "barcelona": ("barcelona", "barca"), "napoli": ("napoli",), "real madrid": ("real madrid",), "boca juniors": ("boca",),
+    "flamengo": ("flamengo",), "corinthians": ("corinthians",), "palmeiras": ("palmeiras",), "sao paulo": ("sao paulo",),
+    "santos": ("santos",), "inter de milao": ("inter",), "milan": ("milan",), "psg": ("psg", "paris saint"), "juventus": ("juventus",),
+    "manchester": ("manchester",), "bayern": ("bayern",), "globo": ("globo", "rede globo"), "sbt": ("sbt",),
+}
+_TEAM_WORDS = {_v for vs in TEAMS.values() for _v in vs}
+# Sinônimos pt/en para cenas sem nome próprio (zagueiros, torcida, placar...).
+SYNONYMS = {
+    "football": ("football", "futebol", "soccer", "fifa"), "soccer": ("football", "futebol", "soccer"), "futebol": ("football", "futebol", "soccer"),
+    "world": ("world cup", "copa do mundo", "copa", "mundial", "fifa"), "cup": ("world cup", "copa", "mundial", "fifa"), "copa": ("copa", "world cup", "mundial", "fifa"),
+    "defenders": ("defender", "defenders", "defesa", "zagueiro", "zagueiros", "defence", "defense"), "defesa": ("defesa", "zagueiro", "defender", "defense"),
+    "goal": ("goal", "gol", "gols", "golaço"), "gol": ("gol", "goal"), "fans": ("fans", "torcida", "torcedores", "supporters", "crowd"),
+    "crowd": ("crowd", "torcida", "fans", "arquibancada"), "torcida": ("torcida", "fans", "torcedores", "crowd"),
+    "stadium": ("stadium", "estadio", "arena", "mineirao", "maracana"), "estadio": ("estadio", "stadium", "arena"),
+    "scoreboard": ("scoreboard", "placar", "score", "7x1", "7-1"), "placar": ("placar", "scoreboard", "score"),
+    "manager": ("manager", "coach", "tecnico", "treinador", "head coach"), "coach": ("coach", "manager", "tecnico", "treinador"),
+    "tecnico": ("tecnico", "treinador", "coach", "manager"), "press": ("press", "imprensa", "coletiva", "reporters", "journalists", "conference"),
+    "conference": ("conference", "coletiva", "press"), "reporters": ("reporters", "jornalistas", "press", "imprensa"),
+    "players": ("players", "jogadores", "player", "jogador", "team", "time", "squad", "elenco"), "team": ("team", "time", "selecao", "squad", "national team"),
+    "national": ("national team", "selecao"), "sad": ("sad", "triste", "lament", "dejected", "derrota", "defeat", "tears", "choro", "eliminated", "eliminacao"),
+    "celebration": ("celebration", "celebrates", "comemora", "comemoracao", "festa", "celebrate"), "final": ("final", "decisao"),
+    "match": ("match", "partida", "jogo", "game"), "protest": ("protest", "protesto", "reclama", "argues", "referee", "arbitro"),
+    "bench": ("bench", "banco", "reservas", "sideline", "beira do campo"), "pitch": ("pitch", "gramado", "campo", "field"),
+    "lineup": ("lineup", "perfilados", "escalacao", "team photo", "posado", "anthem", "hino"), "novela": ("novela", "telenovela", "folhetim", "trama"),
+    "ator": ("ator", "atriz", "actor", "actress", "elenco"), "atriz": ("atriz", "ator", "actress", "actor"),
+}
+_GENERIC_Q = set("the a an of and in on at with for to from foto fotos photo image imagem real hd 4k close shot wide action scene cena arquivo antigo antiga epoca recente".split())
+_NAME_STOP = {"the", "a", "o", "os", "as", "de", "da", "do", "dos", "das", "e", "cena", "scene", "movie", "filme", "trailer", "série", "series",
+              "world", "cup", "copa", "mundo", "final", "national", "football", "soccer", "match", "rede", "tv", "fifa", "gancho", "ângulo", "angulo"}
+MIN_RELEVANCE = 3  # com entidade: sobrenome (4) ou nome+contexto (3); sem entidade: 2 termos distintos da cena (com sinônimos).
+_SPELLED_YEARS = {"noventa e oito": "1998", "noventa e quatro": "1994", "noventa": "1990", "oitenta e seis": "1986", "oitenta e dois": "1982",
+                  "setenta": "1970", "cinquenta e oito": "1958", "cinquenta": "1950", "dois mil e catorze": "2014", "dois mil e quatorze": "2014",
+                  "dois mil e dez": "2010", "dois mil e seis": "2006", "dois mil e dois": "2002", "dois mil e dezoito": "2018", "dois mil e vinte e dois": "2022"}
+
+
+def _toks(text: str) -> set:
+    return set(re.findall(r"[a-z0-9]+", _norm(text)))
+
+
+def _has(text_norm: str, toks: set, term: str) -> bool:
+    t = _norm(term)
+    return (t in toks) if " " not in t else (t in text_norm)
+
+
+def name_phrases(text: str) -> list[str]:
+    """Nomes próprios reais (pessoa/obra) preservando caixa: sequências de palavras capitalizadas, sem seleções/clubes nem
+    palavras genéricas (World Cup, Copas, Mundo). Nunca usa o título do vídeo."""
+    out = []
+    for m in re.finditer(r"(?:\b[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÀ-ú'-]+(?:\s+(?:de|da|do|dos|das|e)?\s*)?)+", text or ""):
+        words = [w for w in re.split(r"\s+", m.group(0).strip()) if w]
+        cur = []
+        for w in words + [None]:
+            if w is not None and w[0].isupper() and _norm(w) not in _NAME_STOP and _norm(w) not in _TEAM_WORDS and len(w) > 2:
+                cur.append(w)
+                continue
+            if cur:
+                out.append(" ".join(cur))
+            cur = []
+    return list(dict.fromkeys(out))
+
+
+def scene_context(sc: dict, q: str | None = None) -> dict:
+    """Entidade principal, contexto histórico (anos, seleções/clubes, obras) e termos visuais da cena original."""
+    vq = sc.get("visual_query") or q or ""
+    narr = sc.get("narration") or ""
+    extra = " ".join(str(sc.get(k) or "") for k in ("caption", "visual_description"))
+    full = f"{vq} {narr} {extra}"
+    names = name_phrases(vq) or name_phrases(narr[1:] if narr else "")
+    fn = _norm(full)
+    years = set(re.findall(r"\b(19[3-9]\d|20[0-4]\d)\b", full))
+    for k, y in _SPELLED_YEARS.items():
+        if k in fn:
+            years.add(y)
+    teams = {key for key, vs in TEAMS.items() if any(_has(fn, _toks(full), v) for v in vs)}
+    kws = [w for w in re.findall(r"[a-z0-9]+", _norm(vq)) if len(w) > 2 and w not in _GENERIC_Q and not any(w in _norm(n).split() for n in names) and w not in _TEAM_WORDS]
+    return {"names": names, "years": years, "teams": teams, "keywords": list(dict.fromkeys(kws)), "query": vq}
+
+
+def commercial_reason(url: str, page: str | None, text: str) -> str | None:
+    """'commercial_domain' | 'ecommerce_result' | 'watermark' | None."""
+    hosts = " ".join((urlparse(u).netloc or "").lower() for u in (url or "", page or "") if u)
+    if any(d in hosts for d in COMMERCIAL_DOMAINS):
+        return "commercial_domain"
+    if any(d in hosts for d in WATERMARK_DOMAINS):
+        return "watermark"
+    if page and _PRODUCT_URL.search(urlparse(page).path + ("?" + urlparse(page).query if urlparse(page).query else "")):
+        return "ecommerce_result"
+    if _COMMERCE_TXT.search(_norm(text or "") + " " + (text or "")):
+        return "ecommerce_result"
+    return None
+
+
+def relevance(cand: dict, ctx: dict, category: str | None = None) -> dict:
+    """Avalia um candidato ANTES de baixar/registrar. Retorna {ok, score, match: exact|generic, reason}.
+    Sinais vêm só do metadado real (título, descrição, página, URL); sem metadado não há relevância comprovada."""
+    url, page = cand.get("url") or "", cand.get("page") or ""
+    text = cand.get("text") or ""
+    meta = " ".join([text, re.sub(r"[-_/.+%]", " ", urlparse(page).path if page else ""), re.sub(r"[-_/.+%]", " ", urlparse(url).path)])
+    tn, tk = _norm(meta), _toks(meta)
+    why = commercial_reason(url, page, text)
+    if why:
+        return {"ok": False, "score": 0, "match": None, "reason": why}
+    if _OFFTOPIC_TXT.search(meta) or _OFFTOPIC_TXT.search(tn):
+        return {"ok": False, "score": 0, "match": None, "reason": "wrong_category"}
+    if category:
+        ok, _w = result_ok(text, ctx["names"], category)
+        if not ok:
+            return {"ok": False, "score": 0, "match": None, "reason": "wrong_category"}
+    # Contexto: anos e seleções/clubes da cena; conflitos (outro clube / outra época) são rejeição histórica.
+    ctx_hits = 0
+    ctx_hits += sum(1 for y in ctx["years"] if y in tk)
+    ctx_hits += sum(1 for t in ctx["teams"] if any(_has(tn, tk, v) for v in TEAMS[t]))
+    other_teams = {key for key, vs in TEAMS.items() if key not in ctx["teams"] and any(_has(tn, tk, v) for v in vs)}
+    other_years = {y for y in re.findall(r"\b(19[3-9]\d|20[0-4]\d)\b", meta) if ctx["years"] and all(abs(int(y) - int(c)) > 2 for c in ctx["years"])}
+    kw_hits = 0
+    for k in ctx["keywords"]:
+        if any(_has(tn, tk, s) for s in SYNONYMS.get(k, (k,))):
+            kw_hits += 1
+    score, ent = 0, None
+    if ctx["names"]:
+        lead = [p for p in _norm(ctx["names"][0]).split() if len(p) > 2]
+        if lead and all(p in tk for p in lead):
+            ent = "full"
+        elif lead and lead[-1] in tk:
+            ent = "surname"
+        elif lead and lead[0] in tk and (ctx_hits or kw_hits >= 1):
+            ent = "first+context"
+        for n in ctx["names"][1:]:  # obra/personagem/2º nome contam como contexto
+            parts = [p for p in _norm(n).split() if len(p) > 2]
+            if parts and all(p in tk for p in parts):
+                ctx_hits += 1
+        if not ent:
+            return {"ok": False, "score": 0, "match": None, "reason": "entity_mismatch"}
+        score = {"full": 6, "surname": 4, "first+context": 3}[ent] + 2 * ctx_hits + kw_hits
+    else:
+        score = kw_hits + 2 * ctx_hits
+        if kw_hits + ctx_hits < 2:  # cena sem nome: exige ao menos 2 termos distintos da cena (com sinônimos)
+            return {"ok": False, "score": score, "match": None, "reason": "zero_relevance" if score == 0 else "context_mismatch"}
+    needs_ctx = bool(ctx["years"] or ctx["teams"])
+    if needs_ctx and not ctx_hits and (other_teams or other_years):
+        return {"ok": False, "score": score, "match": None, "reason": "historical_mismatch"}
+    if score < (MIN_RELEVANCE if ctx["names"] else 2):
+        return {"ok": False, "score": score, "match": None, "reason": "zero_relevance" if score == 0 else "context_mismatch"}
+    match = "exact" if (not needs_ctx or ctx_hits) else "generic"
+    return {"ok": True, "score": score, "match": match, "reason": f"{ent or 'keywords'}:{score}:{match}"}
+
+
+def scene_queries(ctx: dict, q: str = "") -> list[str]:
+    """Buscas progressivas ligadas à cena: exata → entidade+contexto → entidade+sinônimos → entidade+categoria →
+    contexto amplo da cena. Nunca usa palavras do título nem troca a entidade."""
+    vq = (ctx.get("query") or q or "").strip()
+    names, years = ctx["names"], sorted(ctx["years"])
+    teams = [TEAMS[t][0] for t in sorted(ctx["teams"])]
+    kws = ctx["keywords"]
+    out = [vq]
+    if names:
+        lead = names[0]
+        cx = " ".join([*teams[:1], *years[:1]]).strip()
+        if cx:
+            out.append(f"{lead} {cx}")
+        if len(names) > 1:
+            out.append(f"{lead} {names[1]}")
+        if kws:
+            out.append(f"{lead} {' '.join(kws[:2])}")
+        out.append(lead)
+    else:
+        base = " ".join([*teams[:1], *years[:1]]).strip()
+        pt = [SYNONYMS[k][1] if k in SYNONYMS and len(SYNONYMS[k]) > 1 else k for k in kws[:3]]
+        if base and kws:
+            out.append(f"{base} {' '.join(kws[:3])}")
+        if pt:
+            out.append(" ".join(([base] if base else []) + pt))
+        if base:
+            out.append(f"{base} {'futebol' if any(k in ('football', 'soccer', 'futebol') for k in kws) else ' '.join(kws[:1])}".strip())
+    seen, res = set(), []
+    for x in out:
+        k = _norm(x).strip()
+        if k and k not in seen:
+            seen.add(k)
+            res.append(" ".join(x.split()))
+    return res[:5]
