@@ -6,12 +6,13 @@ import unicodedata
 
 # Categorias de pessoa/assunto: termos que identificam cada uma em títulos/snippets.
 CATEGORIES = {
-    "ator": ("ator", "atriz", "novela", "novelas", "elenco", "personagem", "globo", "sbt", "record", "filme", "série", "serie", "actor", "actress", "teatro", "galã", "gala"),
+    "ator": ("ator", "atriz", "novela", "novelas", "elenco", "personagem", "filme", "série", "serie", "actor", "actress", "teatro", "galã", "gala"),
+    "jornalista": ("jornalista", "jornalistas", "jornalismo", "apresentador", "apresentadora", "apresentadores", "telejornal", "telejornais", "bancada", "âncora", "ancora", "jornal", "jn", "reporter", "repórter", "journalist", "anchor", "newscaster"),
     "atleta": ("futebol", "jogador", "jogadora", "atacante", "zagueiro", "goleiro", "meia", "clube", "gol", "gols", "bayern", "fc", "football", "soccer", "player", "campeonato", "transfer", "transfermarkt", "seleção", "selecao", "nba", "ufc", "lutador"),
     "cantor": ("cantor", "cantora", "show", "álbum", "album", "música", "musica", "banda", "singer", "turnê", "turne"),
     "politico": ("deputado", "senador", "prefeito", "vereador", "ministro", "presidente", "governador", "político", "politico"),
 }
-QUALIFIER = {"ator": "ator", "atleta": "jogador", "cantor": "cantor", "politico": "político"}
+QUALIFIER = {"ator": "ator", "atleta": "jogador", "cantor": "cantor", "politico": "político", "jornalista": "apresentador telejornal"}
 METAPHORS = re.compile(r"(?i)\b(estrada|estradas|livro|livros|estante|paisagem|p[ôo]r do sol|horizonte|nuvens|rel[óo]gio|ampulheta|caminho|porta|chuva|sombra|silhueta|ponte|oceano|montanha)\b")
 
 
@@ -20,8 +21,9 @@ def _norm(text: str) -> str:
 
 
 def _hits(text: str, cat: str) -> int:
-    t = set(re.findall(r"[a-z0-9]+", _norm(text)))
-    return sum(1 for w in CATEGORIES[cat] if _norm(w) in t)
+    tn = _norm(text)
+    t = set(re.findall(r"[a-z0-9]+", tn))
+    return sum(1 for w in CATEGORIES[cat] if _has(tn, t, w))
 
 
 def context_category(*texts: str) -> str | None:
@@ -186,6 +188,9 @@ SYNONYMS = {
     "bench": ("bench", "banco", "reservas", "sideline", "beira do campo"), "pitch": ("pitch", "gramado", "campo", "field"),
     "lineup": ("lineup", "perfilados", "escalacao", "team photo", "posado", "anthem", "hino"), "novela": ("novela", "telenovela", "folhetim", "trama"),
     "ator": ("ator", "atriz", "actor", "actress", "elenco"), "atriz": ("atriz", "ator", "actress", "actor"),
+    "apresentador": ("apresentador", "apresentadora", "anchor", "newscaster", "jornalista", "telejornal"),
+    "telejornal": ("telejornal", "jornal", "news", "newscaster", "bancada"),
+    "jornalista": ("jornalista", "journalist", "reporter", "apresentador"),
 }
 _GENERIC_Q = set("the a an of and in on at with for to from foto fotos photo image imagem real hd 4k close shot wide action scene cena arquivo antigo antiga epoca recente".split())
 _NAME_STOP = {"the", "a", "o", "os", "as", "de", "da", "do", "dos", "das", "e", "cena", "scene", "movie", "filme", "trailer", "série", "series",
@@ -228,7 +233,8 @@ def scene_context(sc: dict, q: str | None = None) -> dict:
     narr = sc.get("narration") or ""
     extra = " ".join(str(sc.get(k) or "") for k in ("caption", "visual_description"))
     full = f"{vq} {narr} {extra}"
-    names = name_phrases(vq) or name_phrases(narr[1:] if narr else "")
+    # Preserve compound names from the narration when a query was lowercased upstream.
+    names = name_phrases(vq) or name_phrases(narr)
     fn = _norm(full)
     years = set(re.findall(r"\b(19[3-9]\d|20[0-4]\d)\b", full))
     for k, y in _SPELLED_YEARS.items():
@@ -265,7 +271,11 @@ def relevance(cand: dict, ctx: dict, category: str | None = None) -> dict:
         return {"ok": False, "score": 0, "match": None, "reason": why}
     if _OFFTOPIC_TXT.search(meta) or _OFFTOPIC_TXT.search(tn):
         return {"ok": False, "score": 0, "match": None, "reason": "wrong_category"}
-    if category:
+    # A confirmed full identity must not be rejected just because a news title also says
+    # "presidente", "ator" or "jogador" (the person being interviewed).
+    lead = [p for p in _norm(ctx["names"][0]).split() if len(p) > 2] if ctx["names"] else []
+    full_identity = bool(lead) and all(p in tk for p in lead)
+    if category and not (category == "jornalista" and full_identity):
         ok, _w = result_ok(text, ctx["names"], category)
         if not ok:
             return {"ok": False, "score": 0, "match": None, "reason": "wrong_category"}
@@ -281,20 +291,19 @@ def relevance(cand: dict, ctx: dict, category: str | None = None) -> dict:
             kw_hits += 1
     score, ent = 0, None
     if ctx["names"]:
-        lead = [p for p in _norm(ctx["names"][0]).split() if len(p) > 2]
         if lead and all(p in tk for p in lead):
             ent = "full"
         elif lead and lead[-1] in tk:
             ent = "surname"
-        elif lead and lead[0] in tk and (ctx_hits or kw_hits >= 1):
-            ent = "first+context"
+        # Never accept only a first name plus profession/context: Eduardo Saverin
+        # cannot satisfy Eduardo Oinegue, even in an article about television.
         for n in ctx["names"][1:]:  # obra/personagem/2º nome contam como contexto
             parts = [p for p in _norm(n).split() if len(p) > 2]
             if parts and all(p in tk for p in parts):
                 ctx_hits += 1
         if not ent:
             return {"ok": False, "score": 0, "match": None, "reason": "entity_mismatch"}
-        score = {"full": 6, "surname": 4, "first+context": 3}[ent] + 2 * ctx_hits + kw_hits
+        score = {"full": 6, "surname": 4}[ent] + 2 * ctx_hits + kw_hits
     else:
         score = kw_hits + 2 * ctx_hits
         if kw_hits + ctx_hits < 2:  # cena sem nome: exige ao menos 2 termos distintos da cena (com sinônimos)

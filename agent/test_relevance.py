@@ -112,7 +112,7 @@ class Pipeline(unittest.TestCase):
             api = Api(); cfg = {}
             def log(self, job, msg, *a, **k): logs.append(msg)
 
-        def fake_dl(url, path):
+        def fake_dl(url, path, **kwargs):
             downloads.append(url)
             from PIL import Image
             Image.new("RGB", (1080, 1440), (90, 120, 60)).save(path)

@@ -7,6 +7,9 @@ import json
 import re
 import threading
 import time
+import html
+from html.parser import HTMLParser
+from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -89,13 +92,16 @@ def _gold_rank(src, shots):
     return [sh for sc, sh in scored if sc > 3] or [sh for _, sh in scored]
 
 
-def _download(url: str, out: Path) -> None:
+def _download(url: str, out: Path, *, timeout=(8, 20), budget: float | None = None) -> None:
     tmp = out.with_name(out.name + ".download")
+    started = time.monotonic()
     try:
-        with requests.get(url, timeout=(8, 20), stream=True) as r:
+        with requests.get(url, timeout=timeout, stream=True) as r:
             r.raise_for_status()
             with tmp.open("wb") as f:
-                for chunk in r.iter_content(1 << 20):
+                for chunk in r.iter_content(1 << 16):
+                    if budget is not None and time.monotonic() - started > budget:
+                        raise requests.Timeout("orçamento de download esgotado")
                     f.write(chunk)
         tmp.replace(out)
     finally:
@@ -241,11 +247,44 @@ def relevant(query: str, text: str) -> bool:
 
 
 UA = {"User-Agent": "EstudioAutomatico/0.4 (agente local; contato pelo painel)"}
+SEARCH_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept-Language": "pt-BR,pt;q=0.9",
+}
+_PROVIDER_LOCK = threading.Lock()
+_PROVIDER_NEXT = {}
+_PROVIDER_COOLDOWN = {}
+SEARCH_INTERVAL = 0.4
+
+
+def _search_get(provider, url, **kwargs):
+    """Space request starts across all workers; skip a rate-limited provider, not the scene."""
+    with _PROVIDER_LOCK:
+        now = time.monotonic()
+        if _PROVIDER_COOLDOWN.get(provider, 0) > now:
+            raise requests.RequestException(f"{provider}: pausa após limite de requisições")
+        slot = max(now, _PROVIDER_NEXT.get(provider, 0))
+        _PROVIDER_NEXT[provider] = slot + SEARCH_INTERVAL
+    if slot > now:
+        time.sleep(slot - now)
+    with _PROVIDER_LOCK:
+        if _PROVIDER_COOLDOWN.get(provider, 0) > time.monotonic():
+            raise requests.RequestException(f"{provider}: pausa após limite de requisições")
+    r = requests.get(url, **kwargs)
+    if r.status_code == 429:
+        try:
+            delay = min(120, max(5, float(r.headers.get("Retry-After", "30"))))
+        except (TypeError, ValueError):
+            delay = 30
+        with _PROVIDER_LOCK:
+            _PROVIDER_COOLDOWN[provider] = time.monotonic() + delay
+        raise requests.RequestException(f"{provider}: HTTP 429; usando alternativas")
+    return r
 
 
 def wikimedia_search(query: str) -> list[dict]:
     """Wikimedia Commons: fotos históricas, mapas, documentos (domínio público / CC). Sem chave."""
-    r = requests.get("https://commons.wikimedia.org/w/api.php", headers=UA, timeout=30, params={
+    r = _search_get("wikimedia", "https://commons.wikimedia.org/w/api.php", headers=UA, timeout=8, params={
         "action": "query", "format": "json", "generator": "search", "gsrsearch": f"{query} filetype:bitmap",
         "gsrnamespace": 6, "gsrlimit": 15, "prop": "imageinfo", "iiprop": "url|extmetadata|size", "iiurlwidth": 1920})
     r.raise_for_status()
@@ -660,27 +699,87 @@ def _google_cookies() -> dict:
     return out
 
 
-def google_images(q: str) -> list[dict]:
-    """Google Imagens com a sua sessão (cookies). Muito melhor para conteúdo brasileiro (novelas, famosos)."""
-    import re
-    ck = _google_cookies()
-    if not ck:
-        return []
-    h = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
-         "Accept-Language": "pt-BR,pt;q=0.9"}
-    r = requests.get("https://www.google.com/search", params={"q": q, "tbm": "isch", "hl": "pt-BR", "gl": "br", "tbs": "isz:l"}, headers=h, cookies=ck, timeout=30)
-    if r.status_code != 200:
-        return []
-    seen, out = set(), []
-    for u in re.findall(r'\["(https?://[^"\\]+?\.(?:jpg|jpeg|png|webp))",(\d+),(\d+)\]', r.text):
-        url, hh, ww = u[0], int(u[1]), int(u[2])
-        if "gstatic.com" in url or url in seen or ww < 600:
+class _GoogleResults(HTMLParser):
+    """Only result-owned metadata; never use the page/query title as photo evidence."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.results = []
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "a":
+            href = a.get("href") or ""
+            qs = parse_qs(urlparse(href).query)
+            url = a.get("data-ou") or (qs.get("imgurl") or [None])[0]
+            page = a.get("data-ru") or (qs.get("imgrefurl") or [None])[0]
+            self.current = None
+            if url and page:
+                self.current = {"id": f"web:{url}", "url": url, "page": page,
+                                "text": a.get("data-pt") or a.get("aria-label") or "", "preview_url": None}
+                self.results.append(self.current)
+        if tag == "img" and self.current is not None:
+            self.current["preview_url"] = a.get("data-src") or a.get("src")
+            self.current["text"] += " " + (a.get("alt") or "")
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current["text"] += " " + data.strip()
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self.current = None
+
+
+def _google_results(body):
+    parser = _GoogleResults()
+    parser.feed(body)
+    out = parser.results
+    # JSON payloads pair thumbnail + original with metadata inside each result record.
+    # Unknown/JS-only layouts fail closed instead of inventing titles from the query.
+    def strings(node):
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, (list, dict)):
+            for value in (node.values() if isinstance(node, dict) else node):
+                yield from strings(value)
+
+    def walk(node):
+        if isinstance(node, list):
+            pairs = [v for v in node if isinstance(v, list) and len(v) == 3 and isinstance(v[0], str)
+                     and v[0].startswith("https://") and isinstance(v[1], int) and isinstance(v[2], int)]
+            metadata = [v for v in node if isinstance(v, dict)]
+            if len(pairs) >= 2 and metadata:
+                preview, original = pairs[:2]
+                values = list(strings(metadata))
+                pages = [v for v in values if v.startswith("https://") and v not in (preview[0], original[0])
+                         and not any(x in urlparse(v).netloc for x in ("gstatic.com", "google.com", "googleusercontent.com"))]
+                titles = [v for v in values if not v.startswith("http") and len(v.split()) >= 3]
+                if pages and titles:
+                    out.append({"id": f"web:{original[0]}", "url": original[0], "preview_url": preview[0],
+                                "page": pages[0], "text": " ".join(titles)})
+                return
+            for value in node:
+                walk(value)
+        elif isinstance(node, dict):
+            for value in node.values():
+                walk(value)
+
+    for match in re.finditer(r'AF_initDataCallback\(\{.*?\bdata\s*:', body):
+        try:
+            data, _ = json.JSONDecoder().raw_decode(body[match.end():].lstrip())
+            walk(data)
+        except (ValueError, RecursionError):
             continue
-        seen.add(url)
-        out.append({"id": f"web:{url[-80:]}", "url": url.replace("\\u003d", "=").replace("\\u0026", "&"), "page": None, "text": ""})
-        if len(out) >= 20:
-            break
-    return out
+    return list({c["url"]: c for c in out}.values())[:30]
+
+
+def google_images(q: str) -> list[dict]:
+    """Public search; optional cookies enhance an existing session but are never required."""
+    r = _search_get("google", "https://www.google.com/search",
+                    params={"q": q, "tbm": "isch", "hl": "pt-BR", "gl": "br", "tbs": "isz:l"},
+                    headers=SEARCH_HEADERS, cookies=_google_cookies(), timeout=(2, 4))
+    return _google_results(r.text) if r.status_code == 200 else []
 
 
 _WEB_CACHE: dict = {}
@@ -706,66 +805,45 @@ def web_images(q: str) -> list[dict]:
         if cached is not None:
             return cached
         r = _web_images_raw(q)
-        with _CACHE_LOCK:
-            _WEB_CACHE[q] = r
+        if r:  # A transient block must not become a permanently cached empty search.
+            with _CACHE_LOCK:
+                _WEB_CACHE[q] = r
         return r
 
 
-def _web_images_raw(q: str) -> list[dict]:
-    """Busca de imagens na web: Google (se tiver cookies), depois DuckDuckGo e Bing."""
-    import re
-    try:
-        g = google_images(q)
-        if g:
-            return g
-    except Exception:
-        pass
-    h = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"}
-    m = None  # DuckDuckGo desativado: bloqueia e atrasa 2-4s por cena; vai direto ao Bing
-    if m:
-        r = requests.get("https://duckduckgo.com/i.js", headers={**h, "Referer": "https://duckduckgo.com/"}, timeout=30,
-                         params={"l": "wt-wt", "o": "json", "q": q, "vqd": m.group(1), "f": ",,,,,", "p": "1"})
-        if r.status_code == 200 and "results" in r.text:
-            res = [{"id": f"web:{x['image'][-80:]}", "url": x["image"], "page": x.get("url"), "text": x.get("title", "")}
-                   for x in r.json().get("results", [])[:20] if (x.get("width") or 0) >= 600]
-            if res:
-                return res
-    # Plano B: Bing Imagens (sem acentos e encurtando a busca se vier vazia).
-    import html as _h
-    import unicodedata
-    clean = "".join(c for c in unicodedata.normalize("NFD", q) if unicodedata.category(c) != "Mn")
-    words = clean.split()
-    import time
-    core = [w for w in words if w.lower() not in ("foto", "fotos", "antiga", "imagem", "real", "de", "da", "do")]
-    tries = [clean, " ".join(core)] + [" ".join(core[:n]) for n in (3, 2) if len(core) > n]
-    for i, tq in enumerate([t for t in dict.fromkeys(tries) if t][:3]):
-        if i:
-            time.sleep(1.0)
-        r = None
-        for ep, extra in (("https://www.bing.com/images/search", {"form": "HDRSC2", "adlt": "strict"}), ("https://www.bing.com/images/async", {"count": 35})):
-            try:
-                r = requests.get(ep, params={"q": tq, "first": 0, "setlang": "pt-br", "cc": "BR", **extra},
-                                 headers={**h, "Accept-Language": "pt-BR,pt;q=0.9"}, timeout=20)
-            except requests.RequestException:
-                r = None
-                continue
-            if r.status_code == 200 and 'm="{' in r.text:
-                break
-        if r is None:
+def _bing_results(body):
+    out, seen = [], set()
+    for raw in re.findall(r'm="(\{.*?\})"', body):
+        try:
+            d = json.loads(html.unescape(raw))
+        except ValueError:
             continue
-        out, seen_u = [], set()
-        # Primeiro os resultados com título/página reais (permitem filtrar homônimos); depois os sem metadado.
-        for raw in re.findall(r'm="(\{.*?\})"', r.text):
-            try:
-                d = json.loads(_h.unescape(raw))
-            except Exception:
-                continue
-            if d.get("murl") and d["murl"] not in seen_u:
-                seen_u.add(d["murl"])
-                out.append({"id": f"web:{d['murl'][-80:]}", "url": d["murl"], "page": d.get("purl"), "text": " ".join(x for x in (d.get("t"), d.get("desc"), d.get("purl")) if x)})
-        if out:
-            return out[:20]
-    raise RuntimeError("busca de imagens na web indisponível agora")
+        url, page = d.get("murl"), d.get("purl")
+        text = " ".join(x for x in (d.get("t"), d.get("desc")) if isinstance(x, str))
+        if url and page and text and url not in seen:
+            seen.add(url)
+            out.append({"id": f"web:{url}", "url": url, "preview_url": d.get("turl"), "page": page, "text": text})
+    return out[:35]
+
+
+def _web_images_raw(q: str) -> list[dict]:
+    """Bing fast route first; public Google if no useful results. Never truncate names here."""
+    from selection_rules import commercial_reason
+    for endpoint, extra in (("https://www.bing.com/images/async", {"mmasync": 1, "count": 35}),
+                            ("https://www.bing.com/images/search", {"form": "HDRSC2"})):
+        try:
+            r = _search_get("bing", endpoint, params={"q": q, "first": 0, "setlang": "pt-br", "cc": "BR", "adlt": "strict", **extra},
+                            headers=SEARCH_HEADERS, timeout=(2, 4))
+            out = _bing_results(r.text) if r.status_code == 200 else []
+            out = [c for c in out if not commercial_reason(c["url"], c["page"], c["text"])]
+            if out:
+                return out
+        except requests.RequestException:
+            continue
+    try:
+        return google_images(q)
+    except requests.RequestException:
+        return []
 
 
 def scene_frame(sc: dict, prod: dict) -> str:
@@ -851,6 +929,24 @@ def _img_dims(path: Path):
         return (0, 0)
 
 
+def _download_image(c, path, runner, job, idx):
+    """Direct original bytes, then the same result's preview. No article-page visit or upscale."""
+    urls = [(c["url"], "original", (1, 1), 1.0)]
+    preview = c.get("preview_url")
+    if preview and preview != c["url"] and urlparse(preview).scheme == "https":
+        urls.append((preview, "preview", (1, 2), 2.0))
+    for url, source, timeout, budget in urls:
+        try:
+            _download(url, path, timeout=timeout, budget=budget)
+            if _img_ok(path):
+                return {"download_source": source, "download_url": url, "dimensions": list(_img_dims(path))}
+            runner.log(job, f"cena {idx + 1}: {source} recusada — imagem inválida ou abaixo de 720×480", "warn", "visuals")
+        except Exception as exc:
+            runner.log(job, f"cena {idx + 1}: {source} indisponível ({type(exc).__name__}); tentando alternativa", "warn", "visuals")
+        path.unlink(missing_ok=True)
+    return None
+
+
 def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool = True):
     """Foto HD com relevância obrigatória: coleta candidatos de buscas ligadas à cena, rejeita comercial/homônimo/contexto
     errado pelo metadado ANTES de baixar, compara todos (exato > genérico, maior score) e só então baixa o melhor."""
@@ -894,14 +990,10 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
             break
         tried += 1
         tmp = work / f"img_{sc['idx']:03d}_cand.jpg"
-        try:
-            _download(c["url"], tmp)
-        except Exception:
+        downloaded = _download_image(c, tmp, runner, job, sc["idx"])
+        if not downloaded:
             continue
-        if not _img_ok(tmp):
-            recent.append(c["id"])
-            tmp.unlink(missing_ok=True)
-            continue
+        r = {**r, **downloaded}
         cls = aspect_class(*_img_dims(tmp))
         if vertical and cls == "16:9":
             # Horizontal só como exceção: nunca no hook; guarda como reserva e procura vertical/quadrada.
@@ -933,7 +1025,7 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
 
 
 def _register_img(runner, prod, out, c, q, rel=None):
-    meta = {"selection": {"reason": rel["reason"], "score": rel["score"], "match": rel["match"]}} if rel else {}
+    meta = {"selection": {k: rel[k] for k in ("reason", "score", "match", "download_source", "download_url", "dimensions") if k in rel}} if rel else {}
     aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "source_url": c["page"],
                           "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c.get("text") or "web")[:200], "local_path": str(out), "description": q, "meta": meta})["id"]
     return {"id": aid, "key": c["id"]}

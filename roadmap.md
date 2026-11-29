@@ -2,6 +2,12 @@
 
 Rodadas diárias às 21h (horário de Brasília).
 
+## Sessão atual — busca direta de imagens (sem retomar o vídeo abandonado)
+- [ ] Calibrar jornalistas/apresentadores e impedir troca de pessoa nos fallbacks.
+- [ ] Busca pública Google/Bing com metadados reais e download direto com alternativa CDN, mantendo o piso HD.
+- [ ] Espaçar requisições por provedor e respeitar 429 sem bloquear outros provedores.
+- [ ] Testes direcionados, busca/download real e ZIP Windows atualizado.
+
 ## Feito
 - [x] Roteiro: motor de engenharia reversa (blocos, frases curtas, sem CTA automático, máx. 3 personagens no Short)
 - [x] Proibição de buscas metafóricas (cadeado, cofre, pesquisador…)
