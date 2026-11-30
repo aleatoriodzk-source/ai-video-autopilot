@@ -81,9 +81,9 @@ def test_scene_failure_isolated_without_false_success(tmp_path, monkeypatch, loc
     ctx = context(tmp_path, 4)
     monkeypatch.setattr(visuals, "web_images", lambda q: [{"id": q, "url": url, "page": url, "text": q}])
     original = visuals._download
-    def download(url, out):
+    def download(url, out, **kw):
         if "003" in out.name: raise RuntimeError("scene network failure")
-        return original(url, out)
+        return original(url, out, **kw)
     monkeypatch.setattr(visuals, "_download", download)
     runner = Runner()
     with pytest.raises(RuntimeError, match="Etapa 5 incompleta"):

@@ -210,6 +210,9 @@ def _has(text_norm: str, toks: set, term: str) -> bool:
     return (t in toks) if " " not in t else (t in text_norm)
 
 
+_SENT_START = {"ate", "quando", "mas", "depois", "antes", "entao", "agora", "hoje", "ainda", "nunca", "sempre", "porque", "como", "onde", "essa", "esse", "este", "esta", "isso", "aqui", "ali", "tudo", "nada", "muitos", "muitas", "poucos", "alguns", "cada", "outro", "outra", "mesmo", "apenas", "logo", "assim"}
+
+
 def name_phrases(text: str) -> list[str]:
     """Nomes próprios reais (pessoa/obra) preservando caixa: sequências de palavras capitalizadas, sem seleções/clubes nem
     palavras genéricas (World Cup, Copas, Mundo). Nunca usa o título do vídeo."""
@@ -221,7 +224,7 @@ def name_phrases(text: str) -> list[str]:
             if w is not None and w[0].isupper() and _norm(w) not in _NAME_STOP and _norm(w) not in _TEAM_WORDS and len(w) > 2:
                 cur.append(w)
                 continue
-            if cur:
+            if cur and (len(cur) > 1 or _norm(cur[0]) not in _SENT_START):
                 out.append(" ".join(cur))
             cur = []
     return list(dict.fromkeys(out))
