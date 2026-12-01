@@ -321,7 +321,21 @@ class Runner:
         if cv and cv.get("status") == "ready" and cv.get("sample_path"):
             import voice as vc
             el_key = ctx.get("elevenlabs_key") or self.cfg.get("elevenlabs_api_key")
-            if el_key:
+            vstats = cv.get("stats") or {}
+            vs_url = self.cfg.get("voicestudio_url") or vc.VOICESTUDIO_URL
+            if vstats.get("engine") != "local" and vstats.get("engine") != "eleven":
+                vs_voices = vc.voicestudio_voices(vs_url)
+                if vs_voices is None:
+                    self.log(job, "VoiceStudio não está aberto no PC; tentando a próxima opção de voz clonada", "warn", step="narration")
+                else:
+                    wanted = vstats.get("voicestudio_voice") or cv["name"]
+                    vid = vc.voicestudio_match(vs_voices, wanted)
+                    if vid:
+                        clone = ("vs", vs_url, vid)
+                        self.log(job, f"narrando com a voz '{wanted}' pelo VoiceStudio", step="narration")
+                    else:
+                        self.log(job, f"VoiceStudio aberto, mas sem a voz '{wanted}' (crie/renomeie lá com esse nome); tentando a próxima opção", "warn", step="narration")
+            if el_key and not clone:
                 try:
                     sample = ctx["work"] / "clone_sample.wav"
                     r = requests.get(self.api.call("download_url", path=cv["sample_path"])["url"], timeout=120)
@@ -355,7 +369,9 @@ class Runner:
             if clone and not done:
                 try:
                     import voice as vc
-                    if isinstance(clone, tuple):
+                    if isinstance(clone, tuple) and clone[0] == "vs":
+                        vc.voicestudio_tts(media.clean_tts(sc["narration"]), clone[2], raw, clone[1])
+                    elif isinstance(clone, tuple):
                         vc.eleven_tts(media.clean_tts(sc["narration"]), clone[1], clone[2], raw)
                     else:
                         vc.clone_tts(media.clean_tts(sc["narration"]), clone, raw)
@@ -398,7 +414,7 @@ class Runner:
             self.update(job, progress=30 + int(10 * k / total_n), wait_reason=f"Narrando: {k} de {total_n} cenas prontas")
 
         # Edge (internet) aguenta várias cenas ao mesmo tempo; a clonagem usa a placa de vídeo, então vai uma por vez.
-        workers = 1 if (clone and not isinstance(clone, tuple)) else int(self.cfg.get("narration_workers") or 8)
+        workers = 1 if (clone and not isinstance(clone, tuple)) else 2 if (isinstance(clone, tuple) and clone[0] == "vs") else int(self.cfg.get("narration_workers") or 8)
         with ThreadPoolExecutor(max_workers=workers) as ex:
             list(ex.map(narrate, ctx["scenes"]))
         self.update(job, wait_reason=None)
@@ -795,12 +811,18 @@ def check(cfg: dict) -> None:
     print("Vozes:", voices or "nenhuma — rode install_windows.bat")
     print("Pexels:", "configurado" if cfg.get("pexels_api_key") else "não configurado (usará arquivos enviados ou fundo neutro)")
     print("Pixabay:", "configurado" if cfg.get("pixabay_api_key") else "não configurado")
-    r = Api(cfg["api_url"], cfg["token"]).call("heartbeat", info=info())
+    r = Api(cfg["api_url"], cfg["token"]).call("heartbeat", info=info(cfg))
     print("Painel: conectado" if r.get("ok") else r)
 
 
-def info() -> dict:
-    return {"versao": VERSION, "sistema": f"{platform.system()} {platform.release()}", "python": platform.python_version()}
+def info(cfg: dict | None = None) -> dict:
+    d = {"versao": VERSION, "sistema": f"{platform.system()} {platform.release()}", "python": platform.python_version()}
+    try:
+        import voice as vc
+        d["voicestudio"] = "conectado" if vc.voicestudio_ok((cfg or {}).get("voicestudio_url") or vc.VOICESTUDIO_URL) else "não encontrado"
+    except Exception:
+        d["voicestudio"] = "não encontrado"
+    return d
 
 
 def main():
@@ -815,7 +837,7 @@ def main():
     def _beat():
         while True:
             try:
-                api.call("heartbeat", info=info())
+                api.call("heartbeat", info=info(cfg))
             except Exception:
                 pass
             time.sleep(30)
@@ -828,7 +850,7 @@ def main():
                 cleanup(cfg)
                 last_clean = time.time()
             if time.time() - last_beat > 30:
-                api.call("heartbeat", info=info())
+                api.call("heartbeat", info=info(cfg))
                 last_beat = time.time()
             r = api.call("claim")
             if r.get("job"):

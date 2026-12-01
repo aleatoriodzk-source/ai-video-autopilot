@@ -179,3 +179,57 @@ def eleven_tts(text: str, key: str, voice_id: str, out_wav: Path) -> None:
     mp3 = out_wav.with_suffix(".mp3")
     mp3.write_bytes(r.content)
     media.run(["ffmpeg", "-y", "-i", str(mp3), "-ac", "1", "-ar", "44100", str(out_wav)])
+
+
+# ---------- VoiceStudio (programa grátis no Windows, API local compatível com OpenAI) ----------
+# Docs oficiais: serviço em http://localhost:3900, POST /v1/audio/speech, GET /v1/audio/voices.
+VOICESTUDIO_URL = "http://localhost:3900"
+
+
+def voicestudio_voices(base_url: str = VOICESTUDIO_URL, timeout: float = 2.0) -> list[dict] | None:
+    """Lista as vozes salvas no VoiceStudio; None quando o programa não está aberto."""
+    import requests
+    try:
+        r = requests.get(base_url.rstrip("/") + "/v1/audio/voices", timeout=timeout)
+        if not r.ok:
+            return None
+        data = r.json()
+        items = data.get("voices") if isinstance(data, dict) else data
+        if isinstance(data, dict) and items is None:
+            items = data.get("data")
+        return [v for v in (items or []) if isinstance(v, dict)]
+    except Exception:
+        return None
+
+
+def voicestudio_ok(base_url: str = VOICESTUDIO_URL) -> bool:
+    return voicestudio_voices(base_url, timeout=1.5) is not None
+
+
+def voicestudio_match(voices: list[dict], wanted: str) -> str | None:
+    """Acha a voz pelo id ou pelo nome (sem diferenciar maiúsculas); devolve o id para evitar nomes repetidos."""
+    w = (wanted or "").strip().lower()
+    if not w:
+        return None
+    for v in voices:
+        vid = str(v.get("voice_id") or v.get("id") or "")
+        if vid.lower() == w:
+            return vid
+    named = [v for v in voices if str(v.get("name") or "").strip().lower() == w]
+    if named:
+        return str(named[0].get("voice_id") or named[0].get("id") or named[0].get("name"))
+    return None
+
+
+def voicestudio_tts(text: str, voice_id: str, out_wav: Path, base_url: str = VOICESTUDIO_URL) -> None:
+    import requests
+    r = requests.post(base_url.rstrip("/") + "/v1/audio/speech",
+                      json={"model": "tts-1", "voice": voice_id, "input": text, "response_format": "wav"}, timeout=300)
+    if not r.ok:
+        raise media.MediaError(f"VoiceStudio {r.status_code}: {r.text[:200]}")
+    if len(r.content) < 1000:
+        raise media.MediaError("VoiceStudio devolveu áudio vazio")
+    tmp = out_wav.with_suffix(".vs.wav")
+    tmp.write_bytes(r.content)
+    media.run(["ffmpeg", "-y", "-i", str(tmp), "-ac", "1", "-ar", "44100", str(out_wav)])
+    tmp.unlink(missing_ok=True)
