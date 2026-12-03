@@ -169,6 +169,17 @@ export const Route = createFileRoute("/api/public/agent")({
               await db.from("assets").update({ meta: { ...((a.meta as Record<string, unknown>) ?? {}), thumb: path } } as never).eq("id", id).eq("user_id", userId);
               return json({ ok: true });
             }
+            case "plan_options": {
+              // Etapa 5 publica as opções A/B de todas as cenas numa chamada só (sem corrida entre workers).
+              const prod = await ownProduction(body.production_id);
+              const { readPlan, mergeAgentOptions, Candidate, ProductionPlan } = await import("@/lib/production-plan");
+              const entries = z.array(z.object({ idx: z.number().int().min(0), options: z.array(Candidate).max(2) })).max(500).parse(body.scenes ?? []);
+              const { data: scs } = await db.from("scenes").select("idx,narration,caption,duration_s,audio_duration_s,motion,transition,sfx,asset_id,status").eq("production_id", prod.id).order("idx");
+              const { data: sp } = prod.style_id ? await db.from("style_profiles").select("profile").eq("id", prod.style_id).maybeSingle() : { data: null };
+              const plan = ProductionPlan.parse(mergeAgentOptions(readPlan(prod as never, scs ?? [], sp?.profile ?? null).plan, entries));
+              await db.from("productions").update({ production_plan: plan } as never).eq("id", prod.id);
+              return json({ ok: true, revision: plan.revision });
+            }
             case "save_production": {
               const prod = await ownProduction(body.production_id);
               const f = z.object({ validation: z.unknown().optional(), report: z.unknown().optional(), output_path: z.string().max(500).optional(), preview_path: z.string().max(500).optional(), status: z.string().max(30).optional(), title: z.string().max(200).optional(), topic: z.string().max(500).optional(), versions: z.array(z.record(z.string(), z.unknown())).max(50).optional() }).parse(body.fields ?? {});

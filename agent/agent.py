@@ -23,7 +23,7 @@ import requests
 import media
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 REVIEWABLE = {"topic", "script", "narration", "visuals", "scenes", "captions", "render"}
 STEPS = ["analyze", "topic", "script", "narration", "visuals", "scenes", "captions", "audio", "render", "validate"]
 

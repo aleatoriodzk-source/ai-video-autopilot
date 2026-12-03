@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { getProductionPlan, savePlanChoices } from "@/lib/creative-director.functions";
+import { getProductionPlan, savePlanChoices, requestSceneResearch } from "@/lib/creative-director.functions";
+import { activeJob, redoStep } from "@/lib/jobs";
 import type { Candidate, PlanScene } from "@/lib/production-plan";
 
 type Choice = { idx: number; asset_id: string | null; branch: "A" | "B" | null; locked: boolean };
@@ -19,6 +20,10 @@ const fromScene = (s: PlanScene): Choice => ({ idx: s.idx, asset_id: s.media.act
 export function PlanABPanel({ productionId }: { productionId: string }) {
   const getPlan = useServerFn(getProductionPlan);
   const save = useServerFn(savePlanChoices);
+  const research = useServerFn(requestSceneResearch);
+  const [queries, setQueries] = useState<Record<number, string>>({});
+  const [applying, setApplying] = useState(false);
+  const [dirtyMedia, setDirtyMedia] = useState(false);
   const { data, isLoading, error } = useQuery({ queryKey: ["plan", productionId], queryFn: () => getPlan({ data: { productionId } }) });
   const [cur, setCur] = useState<State>({});
   const [past, setPast] = useState<State[]>([]);
@@ -62,7 +67,23 @@ export function PlanABPanel({ productionId }: { productionId: string }) {
   if (isLoading) return <div className="text-xs text-muted-foreground">Carregando o plano de direção…</div>;
   if (error || !data) return <div className="text-xs text-destructive">Não consegui abrir o plano de direção.</div>;
 
-  const pick = (s: PlanScene, o: Candidate) => commit({ ...cur, [s.idx]: { idx: s.idx, asset_id: o.asset_id, branch: o.branch, locked: true } });
+  const askSearch = async (idx: number) => {
+    const q = (queries[idx] ?? "").trim();
+    try { await research({ data: { productionId, idx, query: q } }); setDirtyMedia(true); toast.success(q ? `Cena ${idx + 1}: o agente vai buscar "${q}"` : `Cena ${idx + 1}: busca automática de volta`); }
+    catch { toast.error("Não consegui salvar a nova busca."); }
+  };
+  // Refaz só a Etapa 5 em diante; cenas sem mudança são reaproveitadas pelo agente.
+  const applyToVideo = async () => {
+    setApplying(true);
+    try {
+      const j = await activeJob(productionId);
+      if (!j) { toast.error("Essa produção não tem tarefa para refazer."); return; }
+      await redoStep(j.id, (j.completed_steps as string[] | null) ?? [], "visuals");
+      setDirtyMedia(false); toast.success("Pronto: o agente refaz só as cenas que você mudou.");
+    } catch { toast.error("Não consegui mandar refazer as mídias."); }
+    finally { setApplying(false); }
+  };
+  const pick = (s: PlanScene, o: Candidate) => { if (!o.asset_id) setDirtyMedia(true); commit({ ...cur, [s.idx]: { idx: s.idx, asset_id: o.asset_id, branch: o.branch, locked: true } }); };
   const toggleLock = (idx: number) => { const c = cur[idx]!; commit({ ...cur, [idx]: { ...c, locked: !c.locked } }); };
   const label = { idle: "", pending: "Alterações não salvas…", saving: "Salvando…", saved: "Tudo salvo", error: "Erro ao salvar" }[status];
 
@@ -76,6 +97,7 @@ export function PlanABPanel({ productionId }: { productionId: string }) {
           <span className="text-xs text-muted-foreground" aria-live="polite">{label}</span>
           <button className={btn} onClick={undo} disabled={!past.length} title="Ctrl+Z">Desfazer</button>
           <button className={btn} onClick={redo} disabled={!future.length} title="Ctrl+Shift+Z">Refazer</button>
+          <button className={btn + (dirtyMedia ? " border-primary" : "")} onClick={applyToVideo} disabled={applying || status === "pending" || status === "saving"}>{applying ? "Enviando…" : "Aplicar no vídeo"}</button>
         </div>
       </div>
       <ol className="space-y-2">
@@ -100,13 +122,19 @@ export function PlanABPanel({ productionId }: { productionId: string }) {
                         {o.preview_url ? <img src={o.preview_url} alt="" loading="lazy" className="mb-1 aspect-video w-full rounded object-cover" /> : null}
                         <div className="font-semibold">Opção {o.branch} · {o.branch === "A" ? "contextual" : "corte cinematográfico"} · {o.kind === "video" ? "vídeo" : "foto"}</div>
                         <div className="text-muted-foreground">{o.source} · {o.lang.toUpperCase()} · {o.score != null ? `nota ${Math.round(o.score * 100)}` : "sem nota"}</div>
-                        <div className="text-muted-foreground">{RIGHTS[o.rights]} · {VERIF[o.verification]}</div>
+                        <div className="text-muted-foreground">{RIGHTS[o.rights]} · {VERIF[o.verification]}{!o.asset_id ? " · baixa só se escolhida" : ""}</div>
                         {o.query ? <div className="truncate text-muted-foreground">Busca: {o.query}</div> : null}
                       </button>
                     );
                   })}
                 </div>
               ) : <div className="mt-2 text-xs text-muted-foreground">Ainda sem opções A/B — o agente preenche na Etapa 5.</div>}
+              <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                <input value={queries[s.idx] ?? ""} onChange={(e) => setQueries((q) => ({ ...q, [s.idx]: e.target.value }))} maxLength={200}
+                  placeholder="Nova busca para esta cena (ex.: Cristiano Ronaldo gol bicicleta)" aria-label={`Nova busca da cena ${s.idx + 1}`}
+                  className="min-w-0 rounded-md border border-input bg-background px-2 py-1 text-xs" />
+                <button className={btn} onClick={() => void askSearch(s.idx)}>Buscar de novo</button>
+              </div>
             </li>
           );
         })}

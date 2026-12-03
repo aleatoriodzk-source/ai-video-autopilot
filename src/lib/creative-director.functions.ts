@@ -57,3 +57,18 @@ export const savePlanChoices = createServerFn({ method: "POST" })
     if (error) throw new Error("Não foi possível salvar as escolhas");
     return { revision: plan.revision };
   });
+
+/** Nova busca manual numa cena: o agente usa esse texto (só nessa cena) na próxima Etapa 5. Vazio = volta ao automático. */
+export const requestSceneResearch = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => Id.extend({ idx: z.number().int().min(0), query: z.string().trim().max(200) }).parse(d))
+  .handler(async ({ data, context }) => {
+    const { data: prod, error } = await context.supabase.from("productions").select("settings").eq("id", data.productionId).maybeSingle();
+    if (error || !prod) throw new Error("Produção não encontrada");
+    const st = (prod.settings ?? {}) as Record<string, unknown>;
+    const sr = { ...((st["scene_research"] as Record<string, string>) ?? {}) };
+    if (data.query) sr[String(data.idx)] = data.query; else delete sr[String(data.idx)];
+    const { error: e2 } = await context.supabase.from("productions").update({ settings: { ...st, scene_research: sr } as never }).eq("id", data.productionId);
+    if (e2) throw new Error("Não foi possível salvar a busca");
+    return { scene_research: sr };
+  });

@@ -25,3 +25,26 @@ describe("escolhas A/B do editor", () => {
     expect(again.scenes[2]!.media.manual_lock).toBe(true);
   });
 });
+
+import { mergeAgentOptions } from "./production-plan";
+const A = { branch: "A" as const, kind: "image" as const, asset_id: "a1", url: null, preview_url: null, query: "q", lang: "pt" as const, source: "web", rights: "unknown" as const, verification: "unverified" as const, score: null };
+const B = { ...A, branch: "B" as const, kind: "video" as const, asset_id: null, url: "https://www.youtube.com/watch?v=abcdefghijk", source: "youtube" };
+
+describe("opções A/B do agente", () => {
+  it("grava A e B e ativa A quando a cena não está travada", () => {
+    const n = mergeAgentOptions(buildPlan(prod, scenes, null), [{ idx: 1, options: [A, B] }]);
+    expect(n.scenes[1]!.media.options.map((o) => o.branch)).toEqual(["A", "B"]);
+    expect(n.scenes[1]!.media.active).toEqual({ asset_id: "a1", branch: "A" });
+    expect(ProductionPlan.safeParse(n).success).toBe(true);
+  });
+  it("B igual a A é descartada (não inventa segunda opção)", () => {
+    const n = mergeAgentOptions(buildPlan(prod, scenes, null), [{ idx: 0, options: [{ ...A, url: B.url }, B] }]);
+    expect(n.scenes[0]!.media.options.map((o) => o.branch)).toEqual(["A"]);
+  });
+  it("escolha manual nunca é trocada pelo agente", () => {
+    const p = applySceneChoices(buildPlan(prod, scenes, null), [{ idx: 2, asset_id: null, branch: "B", locked: true }]);
+    const n = mergeAgentOptions(p, [{ idx: 2, options: [A, B] }]);
+    expect(n.scenes[2]!.media.active).toEqual({ asset_id: null, branch: "B" });
+    expect(n.scenes[2]!.media.manual_lock).toBe(true);
+  });
+});

@@ -1399,6 +1399,14 @@ def pick_visuals(runner, job, ctx) -> None:
     prod.setdefault("_landscape_used", [0])
     def valid(path):
         return _video_ok(path) if path.suffix == ".mp4" else _img_ok(path)
+    import plan_options as _po
+    _plan = ctx.get("production_plan")
+    for sc in ctx["scenes"]:
+        ch = _po.locked_choice(_plan, sc["idx"])
+        if ch:
+            sc["_plan_choice"] = ch
+    plan_opts: dict = {}
+    plan_lock = threading.Lock()
     checkpoints = {sc["id"]: SceneCheckpoint(ctx, sc, valid) for sc in ctx["scenes"]}
     pending = []
     for sc in ctx["scenes"]:
@@ -1461,7 +1469,22 @@ def pick_visuals(runner, job, ctx) -> None:
                 chosen = {"id": aid}
             runner.log(job, f"cena {sc['idx'] + 1}: usando mídia escolhida por você", step="visuals")
             return chosen
-        q0 = _clean_q(_anchor(sc), topic)
+        choice = sc.get("_plan_choice")
+        vid = _po.video_id((choice or {}).get("url"))
+        if vid:
+            vout = work / f"vid_{sc['idx']:03d}.mp4"
+            # Lazy download: só agora baixa o trecho da opção B que você escolheu.
+            if _stream_slice(vid, 5.0, _scene_secs(sc), vout) and _video_ok(vout):
+                aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube", "source_url": choice["url"],
+                                      "license": "Trecho curto do YouTube — direitos desconhecidos; verifique antes de monetizar",
+                                      "local_path": str(vout), "description": "opção B escolhida no editor", "meta": {"selection": {"reason": "manual_b"}}})["id"]
+                runner.log(job, f"cena {sc['idx'] + 1}: usando a opção B que você escolheu", step="visuals")
+                return {"id": aid, "key": f"b:{vid}", "kind": "video", "source": "youtube", "url": choice["url"], "query": "opção B"}
+            runner.log(job, f"cena {sc['idx'] + 1}: opção B escolhida não baixou — seguindo a busca normal", "warn", "visuals")
+        research = _po.research_query(prod, sc["idx"])
+        q0 = _clean_q(research, topic) if research else _clean_q(_anchor(sc), topic)
+        if research:
+            runner.log(job, f"cena {sc['idx'] + 1}: nova busca pedida no editor: '{research}'", step="visuals")
         # Cena de "ruptura": cita alguém que não está no tema → busca fora do mestre.
         off_topic = not (master and master.get("user")) and any(nm not in (topic + " " + str((master or {}).get("hero") or "")).lower() for nm in proper_names(q0))
         if master and not off_topic:
@@ -1607,6 +1630,9 @@ def pick_visuals(runner, job, ctx) -> None:
         cp.capture(path, asset_id=chosen["id"])
         final = cp.finish(runner, job, path)
         finals[sc["idx"]] = final
+        with plan_lock:
+            plan_opts[sc["idx"]] = _po.option_a(chosen["id"], "video" if final.suffix == ".mp4" else "image",
+                                                 chosen.get("query") or _anchor(sc), chosen.get("source") or "agente", chosen.get("url"))
         if final.suffix != ".mp4":
             with state_lock:
                 recent_imgs.append((str(final), _clean_q(_anchor(sc), topic)))
@@ -1639,6 +1665,7 @@ def pick_visuals(runner, job, ctx) -> None:
         kill_children()
         raise
     pool.shutdown(wait=True)
+    publish_plan_options(runner, job, prod, ctx, plan_opts, image_only)
     # Falha de rede/painel: a produção volta e refaz só essas cenas. Busca esgotada: segue com mídia provisória marcada.
     hard = [(i, e) for i, e, nomedia in failures if not nomedia]
     if hard:
@@ -1650,6 +1677,29 @@ def pick_visuals(runner, job, ctx) -> None:
             if sc["idx"] not in finals and sc.get("status") == "visual_ok" and path and path.is_file():
                 finals[sc["idx"]] = path
         fill_failed_scenes(runner, job, prod, ctx, checkpoints, finals, [(i, e) for i, e, _ in failures])
+
+
+def publish_plan_options(runner, job, prod, ctx, plan_opts, image_only):
+    """Grava A (aprovada) e B (corte cinematográfico, só metadados) no plano. Nunca para a produção."""
+    if not plan_opts:
+        return
+    import plan_options as _po
+    by_idx = {sc["idx"]: sc for sc in ctx["scenes"]}
+    b: dict = {}
+    if not image_only:
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="plan_b") as ex:
+            futs = {ex.submit(_po.search_b, _ytdlp, _anchor(by_idx[i]), (a or {}).get("url"), BANNED_TITLE): i for i, a in plan_opts.items() if i in by_idx}
+            for f in as_completed(futs):
+                try:
+                    b[futs[f]] = f.result()
+                except Exception:
+                    b[futs[f]] = None
+    scenes = [{"idx": i, "options": [o for o in (a, b.get(i)) if o]} for i, a in sorted(plan_opts.items())]
+    try:
+        runner.api.call("plan_options", production_id=prod["id"], scenes=scenes)
+        runner.log(job, f"opções A/B no editor: {len(scenes)} cenas com A, {sum(1 for x in b.values() if x)} com B", step="visuals")
+    except Exception as e:
+        runner.log(job, f"opções A/B não publicadas ({e}) — o vídeo segue normalmente", "warn", "visuals")
 
 
 def fill_failed_scenes(runner, job, prod, ctx, checkpoints, finals, failures):

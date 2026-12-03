@@ -54,7 +54,7 @@ const dv = <T extends z.ZodTypeAny>(t: T) => z.object({ value: t, from: Src });
 export const ProductionPlan = z.object({
   version: z.literal(PLAN_VERSION),
   revision: z.number().int().min(1),
-  generated_by: z.enum(["creative_director", "upgrade_v1", "nle"]),
+  generated_by: z.enum(["creative_director", "upgrade_v1", "nle", "agent"]),
   generated_at: z.string(),
   production_id: z.string(),
   aspect: z.string(),
@@ -193,5 +193,25 @@ export function applySceneChoices(plan: ProductionPlan, choices: SceneChoice[]):
       const c = by.get(s.idx);
       if (!c) return s;
       return { ...s, needs_review: c.locked ? false : s.needs_review, media: { ...s.media, active: { asset_id: c.asset_id, branch: c.branch }, manual_lock: c.locked } };
+    }) };
+}
+
+export type AgentSceneOptions = { idx: number; options: Candidate[] };
+
+/** Opções A/B vindas do agente (Etapa 5). B igual a A é descartada (nunca inventa 2ª opção);
+ *  cena com trava manual recebe as opções mas mantém a escolha do usuário. */
+export function mergeAgentOptions(plan: ProductionPlan, entries: AgentSceneOptions[]): ProductionPlan {
+  if (!entries.length) return plan;
+  const by = new Map(entries.map((e) => [e.idx, e.options]));
+  return { ...plan, revision: plan.revision + 1, generated_by: "agent", generated_at: new Date().toISOString(),
+    scenes: plan.scenes.map((s) => {
+      const raw = by.get(s.idx);
+      if (!raw) return s;
+      const a = raw.find((o) => o.branch === "A");
+      const b = raw.find((o) => o.branch === "B");
+      const same = !!a && !!b && ((!!a.url && a.url === b.url) || (!!a.asset_id && a.asset_id === b.asset_id));
+      const options = [a, same ? undefined : b].filter((o): o is Candidate => !!o);
+      const active = s.media.manual_lock || !a ? s.media.active : { asset_id: a.asset_id, branch: "A" as const };
+      return { ...s, media: { ...s.media, options, active } };
     }) };
 }

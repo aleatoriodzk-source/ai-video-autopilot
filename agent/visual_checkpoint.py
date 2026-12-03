@@ -43,6 +43,13 @@ class SceneCheckpoint:
             ref = ctx.get("source_reference") or {}
             inputs["reference"] = {"id": ref.get("id"), "urls": ref.get("urls"), "base_captions": ps.get("base_captions")}
         inputs["settings"]["scene_media"] = (ps.get("scene_media") or {}).get(str(scene["idx"]))
+        # Só entra na assinatura quando existe: produções antigas não perdem cenas prontas.
+        research = (ps.get("scene_research") or {}).get(str(scene["idx"]))
+        if research:
+            inputs["research"] = research
+        choice = scene.get("_plan_choice")
+        if choice:
+            inputs["plan_choice"] = choice
         signature = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()
         self.matches = previous.get("signature") == signature
         if not self.matches:
