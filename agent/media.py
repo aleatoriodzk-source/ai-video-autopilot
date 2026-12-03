@@ -127,12 +127,18 @@ def require_tools() -> dict:
 
 
 def probe(path: Path) -> dict:
-    out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate", "-of", "json", str(path)])
+    out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,duration,nb_frames,pix_fmt,time_base", "-of", "json", str(path)])
     return json.loads(out)
 
 
 def duration(path: Path) -> float:
     return float(probe(path)["format"]["duration"])
+
+
+def video_duration(path: Path) -> float:
+    info = probe(path)
+    stream = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), {})
+    return float(stream.get("duration") or 0)
 
 
 # ---------------- Narração (Piper local) ----------------
@@ -336,14 +342,27 @@ def write_ass(cues: list[dict], w: int, h: int, out: Path, font: str = "Arial Bl
         main = _ass_color(clone.get("text_hex"), main)
         hi = _ass_color(clone.get("highlight_hex"), hi)
         outline = _ass_color(clone.get("outline_hex"), outline)
-        bp = float(clone.get("bottom_percent") or 24)
-        margin_v = int(h * min(30, max(12, bp)) / 100)
+        bp = float(clone.get("bottom_percent", 24))
+        margin_v = int(h * min(90, max(5, bp)) / 100)
         upper = bool(clone.get("uppercase", True))
         anim = clone.get("animation") or "pop"
+        font = clone.get("font") or font
+        if clone.get("font_size"):
+            fs = max(12, int(float(clone["font_size"]) * h / 1920))
         if clone.get("font_weight") == "regular":
             font = "Montserrat"
+        words_per_block = max(1, min(12, int(clone.get("words_per_block") or 3)))
+        regrouped = []
+        for cue in cues:
+            words = cue["text"].split()
+            for start in range(0, len(words), words_per_block):
+                end = min(len(words), start + words_per_block)
+                span = cue["end"] - cue["start"]
+                regrouped.append({"text": " ".join(words[start:end]), "start": cue["start"] + span * start / len(words), "end": cue["start"] + span * end / len(words)})
+        cues = regrouped
     from selection_rules import contrast_highlight
-    hi = contrast_highlight(main, hi)  # destaque precisa ser perceptível no celular
+    if not clone or not clone.get("highlight_hex"):
+        hi = contrast_highlight(main, hi)  # explicit reference colors stay intact
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -431,13 +450,13 @@ def frame_box(w: int, h: int, frame: str) -> tuple[int, int]:
 
 
 def scene_clip(image: Path, dur: float, w: int, h: int, fps: int, motion: str, out: Path, crf: int = 20, frame: str | None = None,
-               focus: dict | None = None) -> None:
+               focus: dict | None = None, motion_amount: float | None = None) -> None:
     """focus = enquadramento do editor {x, y (0-1), zoom (1-2.5)}; None = enquadramento automático."""
     if frame in ("16:9", "1:1", "3:4") and h > w:
         # Foto na proporção da referência: Ken Burns na caixa menor e fundo desfocado da própria foto (sem barra preta).
         fw, fh = frame_box(w, h, frame)
         tmp = out.with_name(out.stem + "_fg.mp4")
-        scene_clip(image, dur, fw, fh, fps, motion, tmp, crf, focus=focus)
+        scene_clip(image, dur, fw, fh, fps, motion, tmp, crf, focus=focus, motion_amount=motion_amount)
         n = max(1, int(round(dur * fps)))
         run(["ffmpeg", "-y", "-i", str(tmp), "-vf", f"{framed_filter(fw, fh, w, h, frame, None)},format=yuv420p,setsar=1",
              "-frames:v", str(n), "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-an", str(out)])
@@ -457,7 +476,10 @@ def scene_clip(image: Path, dur: float, w: int, h: int, fps: int, motion: str, o
              "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-an", str(out)])
         return
     z, x, y = MOTIONS.get(motion or "zoom_in", MOTIONS["zoom_in"])
-    rate = 0.25 / n
+    amount = min(.35, max(.01, motion_amount)) if motion_amount is not None else .25
+    if motion_amount is not None:
+        z = z.replace("1.25", f"{1+amount:.6f}").replace("1.15", f"{1+amount:.6f}")
+    rate = amount / n
     z, x, y = (s.format(r=f"{rate:.6f}", n=n) for s in (z, x, y))
     if white_background(image):
         # Nada de tela branca: o branco vira escuro e a figura fica centralizada sobre fundo cinematográfico.
@@ -679,6 +701,11 @@ def concat(files: list[Path], out: Path, workdir: Path, audio: bool) -> None:
 def final_mix(video: Path, voice: Path, subs_name: str | None, out: Path, workdir: Path, music: Path | None,
               music_db: float = -20, lufs: float = -16, crf: int = 20, sfx: Path | None = None, grade: str | None = None) -> None:
     """Queima legendas, normaliza a voz, aplica ducking na música e soma a faixa de efeitos sonoros."""
+    target = duration(voice)
+    video_s = video_duration(video)
+    # Never hide a broken assembly by dropping voice or freezing tens of seconds.
+    if abs(video_s - target) > .1:
+        raise MediaError(f"sincronia: vídeo {video_s:.3f}s / narração {target:.3f}s; montagem deve ser refeita")
     inputs = ["-i", str(video), "-i", str(voice)]
     fd = ""
     if subs_name and FONTS_DIR.exists():
@@ -689,7 +716,8 @@ def final_mix(video: Path, voice: Path, subs_name: str | None, out: Path, workdi
         except OSError:
             fd = ""
     g = f"{grade}," if grade else ""
-    vf = f"[0:v]{g}subtitles={subs_name}{fd}[v]" if subs_name else f"[0:v]{grade or 'null'}[v]"
+    sync = f"setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=0.1,trim=duration={target:.9f},"
+    vf = f"[0:v]{sync}{g}subtitles={subs_name}{fd}[v]" if subs_name else f"[0:v]{sync}{grade or 'null'}[v]"
     af = f"[1:a]loudnorm=I={lufs}:TP=-1.5:LRA=11"
     mix, n = [], 2
     if music and music.exists():
@@ -713,9 +741,13 @@ def final_mix(video: Path, voice: Path, subs_name: str | None, out: Path, workdi
     for k in range(2, n + 1):
         af_a = af_a.replace(f"[{k}:a]", f"[{k - 1}:a]")
     run(["ffmpeg", "-y", *a_in, "-filter_complex", af_a, "-map", "[a]", "-ar", "48000", "-c:a", "pcm_s16le", str(mixed)])
+    if abs(duration(mixed) - target) > .05:
+        raise MediaError("sincronia: mixagem alterou a duração da narração")
     run(["ffmpeg", "-y", "-i", str(video), "-i", str(mixed), "-filter_complex", vf, "-map", "[v]", "-map", "1:a",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest", "-movflags", "+faststart", out.name], cwd=workdir)
+         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", f"{target:.9f}", "-movflags", "+faststart", out.name], cwd=workdir)
+    if abs(video_duration(out) - target) > .1 or abs(duration(out) - target) > .1:
+        raise MediaError("sincronia: duração do MP4 final incompatível com a narração")
     mixed.unlink(missing_ok=True)
 
 

@@ -89,13 +89,23 @@ def resolve_plan(structured: dict | None, settings: dict | None, scenes: list[di
         caption = _d({"style": s["caption_style"]}, "user", "explicit")
     else:
         pos, pb = _usable(caps.get("position"), allow_inferred=True)
-        color, _ = _usable(caps.get("text_hex"), allow_inferred=True)
-        if pos in CAPTION_BOTTOM_PERCENT:
-            clone = dict(s.get("caption_clone") or {})
+        clone = dict(s.get("caption_clone") or {})
+        applied_caps = []
+        for key, output in (("font", "font"), ("font_size", "font_size"), ("text_hex", "text_hex"), ("highlight_hex", "highlight_hex"), ("outline_hex", "outline_hex"), ("uppercase", "uppercase"), ("words_per_line", "words_per_block"), ("animation", "animation")):
+            value, basis = _usable(caps.get(key), allow_inferred=True)
+            if value is not None and output not in overrides:
+                if key == "animation" and value not in ("pop", "word_pop", "fade", "static", "karaoke"):
+                    limits.append(f"animação {value}: não suportada; usando animação legada")
+                    continue
+                clone[output] = "pop" if value == "word_pop" else value
+                applied_caps.append(f"{key} ({basis})")
+            elif value is None and has:
+                limits.append(f"legenda {key}: não medido com confiança suficiente; usando legado/padrão")
+        if pos in CAPTION_BOTTOM_PERCENT and "bottom_percent" not in overrides:
             clone["bottom_percent"] = CAPTION_BOTTOM_PERCENT[pos]
-            if color and not clone.get("text_hex"):
-                clone["text_hex"] = color
-            caption = _d({"style": "clone", "clone": clone}, "profile", pb, "posição estimada por contraste — inferência, não fato")
+            applied_caps.append(f"position ({pb})")
+        if applied_caps:
+            caption = _d({"style": "clone", "clone": clone}, "profile", pb if pos else "measured/inferred", "; ".join(applied_caps))
         else:
             st = s.get("caption_resolved") or s.get("caption_style") or "hormozi"
             caption = _d({"style": st, "clone": s.get("caption_clone") if s.get("caption_style") == "clone" else None},
@@ -158,12 +168,25 @@ def resolve_plan(structured: dict | None, settings: dict | None, scenes: list[di
             tr = _d(sc.get("transition") or "cut", "scene" if sc.get("transition") else "default", "default")
         out_scenes.append({"idx": sc.get("idx", i), "motion": mv, "transition": tr})
 
+    # Additional layers consumed by the renderer, without overwriting explicit manual settings.
+    layers = {}
+    for key, section, trait, fallback in (("color_grade", visual, "color_grade", s.get("color_grade")), ("frame_mix", visual, "aspect_mix", s.get("frame_mix")), ("motion_intensity", visual, "motion_intensity", None), ("music_mood", p.get("audio") or {}, "music_mood", s.get("music_mood")), ("music_volume_db", p.get("audio") or {}, "music_volume_db", None)):
+        value, basis = _usable(section.get(trait), allow_inferred=True)
+        manual = key in overrides or (key == "music_mood" and s.get("music_mood") == "none") or (key == "music_volume_db" and s.get("music_db") is not None)
+        if manual:
+            layers[key] = _d(s.get("music_db") if key == "music_volume_db" else fallback, "user", "explicit")
+        elif value is not None:
+            layers[key] = _d(value, "profile", basis)
+        else:
+            layers[key] = _d(fallback, "legacy" if fallback is not None else "default", "legacy")
+            if has:
+                limits.append(f"{key}: sem medição confiável; usando legado/padrão")
     if has:
         if not tlist:
             limits.append(f"transições globais não analisadas ({tb})")
         limits += [f"{l.get('feature')}: {l.get('note')}" for l in (p.get("limitations") or []) if isinstance(l, dict)]
         limits.append("duração de cada cena segue a narração; o perfil orienta cortes internos só em cenas com vídeo")
-    return {"profile_used": has, "cut_seconds": cut, "caption": caption, "sfx": sfx, "scenes": out_scenes, "limitations": limits}
+    return {"profile_used": has, "cut_seconds": cut, "caption": caption, "sfx": sfx, "scenes": out_scenes, "layers": layers, "limitations": limits}
 
 
 def summary(plan: dict) -> str:
@@ -195,6 +218,9 @@ def load_report(plan: dict, prod: dict, link: dict | None = None) -> list[str]:
         if d["source"] == "profile":
             v = d["value"] if k == "cut_seconds" else (d["value"].get("style") if k == "caption" else f"{d['value'].get('mode')} ({len(d['value'].get('kit') or [])} marcas)")
             applied.append(f"{k}={v} [{d['basis']}]")
+    for k, d in plan.get("layers", {}).items():
+        if d["source"] == "profile":
+            applied.append(f"{k}={d['value']} [{d['basis']}]")
     for k in ("motion", "transition"):
         vals = [f"{x['idx']}:{x[k]['value']}" for x in plan["scenes"] if x[k]["source"] == "profile"]
         if vals:
@@ -204,3 +230,10 @@ def load_report(plan: dict, prod: dict, link: dict | None = None) -> list[str]:
     if not_applied:
         lines.append("não veio do perfil: " + ", ".join(not_applied))
     return lines
+
+
+def require_profile(prod: dict, link: dict | None):
+    """Fail closed only when a V2 is expected; genuine legacy productions still work."""
+    import media
+    if (link or {}).get("error") or ((link or {}).get("required") and structured_of(prod.get("style_profiles")) is None):
+        raise media.MediaError((link or {}).get("error") or "DNA V2 obrigatório não carregado; produção sinalizada")

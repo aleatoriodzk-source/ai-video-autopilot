@@ -11,9 +11,9 @@
 - Server function files (*.functions.ts) live in src/lib, never src/server — src/server is blocked from the browser bundle.
 - Structured style profiles (v2) live in src/lib/style-profile.ts and are stored inside the existing style_profiles.profile JSON under `structured`, keeping legacy fields; always read via readStyleProfile — avoids destructive migrations.
 - Renderer style (agent/style_apply.py) resolves params with precedence: cost/safety lock > explicit user (edited scenes, sfx off, manual caption, settings.user_overrides) > v2 profile traits (measured high/medium; inferred only medium+, flagged) > legacy DNA > defaults; without a v2 profile the legacy path runs unchanged — keeps old productions working.
-- Production→style linking goes through src/lib/style-link.ts resolveStyleLink: only same user + same reference (via analyses) + v2 present, exactly one candidate, else no link; the agent bundle persists style_id only for never-rendered productions — prevents cross-user/cross-reference leaks and leaves old productions untouched.
+- resolveStyleLink selects newest completed valid V2 within the same owner/reference, validates and preserves pins, persists only unrendered unlinked productions, and flags expected DNA missing — prevents cross-reference drift and silent defaults.
 - Every agent file imported at runtime must also be in public/downloads/agente-estudio-windows.zip (root entries) — the Windows agent runs from that zip.
-- media.final_mix mixes audio to WAV in its own FFmpeg pass, then muxes with video — loudnorm in the same graph as video dropped ~3 s of audio (FFmpeg 8).
+- Render uses WAV scene durations, cumulative frame boundaries and outgoing overlap handles; final_mix checks AV drift, mixes to WAV separately, then muxes to voice duration — avoids truncation and FFmpeg 8 loudnorm timestamp gaps.
 - Renderer checks must measure the final MP4 (shots, decoded audio, burned captions), not the plan or the ASS file — receiving a parameter is not proof it was applied.
 - agent/audit.py compares the final MP4 (forensics) with the v2 reference in 7 dimensions without any fidelity score, and step_validate re-renders only failing scenes (max 2 attempts) by invalidating their clip cache; results go in productions.validation.audit (no schema change).
 

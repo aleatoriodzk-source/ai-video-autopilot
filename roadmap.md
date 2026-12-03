@@ -1,5 +1,11 @@
 # Roadmap — Estúdio Inteligente (V3 + V2 + Multifaixa + Biblioteca)
 
+## Bloco A — execução atual (sem iniciar B/C/D)
+- [x] Reproduzir e corrigir duração multicena e sincronização, medindo 15 cenas e áudio final.
+- [x] Resolver versões do DNA na mesma referência/usuário, preservar vínculos anteriores e sinalizar falhas.
+- [x] Verificar parâmetros de referência no render real e regressões; atualizar ZIP Windows 0.3.1.
+- [ ] Homologação da produção no Windows do usuário (depende do agente atualizado no PC).
+
 Rodadas diárias às 21h (horário de Brasília).
 
 ## Sessão atual — busca direta de imagens (sem retomar o vídeo abandonado)

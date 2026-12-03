@@ -66,6 +66,22 @@ def test_incomplete_profile_uses_defaults():
     p = resolve_plan(pr, {}, SC)
     assert p["cut_seconds"]["source"] == "default" and p["sfx"]["value"]["mode"] == "script" and len(p["limitations"]) >= 3
 
+def test_full_caption_and_visual_traits_resolve_without_losing_manual_choices():
+    pr = prof()
+    pr["captions"] = {k: T(v) for k, v in {"font": "Bebas Neue", "font_size": 96, "position": "center", "words_per_line": 5, "animation": "fade", "text_hex": "#FFFFFF", "highlight_hex": "#FFFFFF", "outline_hex": "#000000", "uppercase": False}.items()}
+    pr["visual"].update(color_grade=T("vivid"), aspect_mix=T(["3:4"]), motion_intensity=T(.05))
+    pr["audio"] = {"music_mood": T("epico"), "music_volume_db": T(-22)}
+    p = resolve_plan(pr, {}, SC)
+    c = p["caption"]["value"]["clone"]
+    assert c == {"font": "Bebas Neue", "font_size": 96, "bottom_percent": 45, "words_per_block": 5, "animation": "fade", "text_hex": "#FFFFFF", "highlight_hex": "#FFFFFF", "outline_hex": "#000000", "uppercase": False}
+    assert p["layers"]["frame_mix"]["value"] == ["3:4"]
+    assert p["layers"]["music_volume_db"]["value"] == -22
+    assert p["layers"]["color_grade"]["value"] == "vivid"
+    manual = resolve_plan(pr, {"caption_style": "none", "music_mood": "none", "music_db": -30}, SC)
+    assert manual["caption"]["value"]["style"] == "none"
+    assert manual["layers"]["music_mood"]["value"] == "none"
+    assert manual["layers"]["music_volume_db"]["value"] == -30
+
 def test_real_forensics_output_drives_plan():
     import forensics
     d = Path(tempfile.mkdtemp())

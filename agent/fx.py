@@ -167,27 +167,54 @@ def archive_music(mood: str, folder: Path, log=print) -> Path | None:
     return None
 
 
-def transitions(clips: list[Path], durs: list[float], trans: list[str], out: Path, fps: int, crf: int) -> None:
-    """Junta os clipes com xfade sem alterar a duração total (o fim de cada clipe é estendido)."""
+def transitions(clips: list[Path], durs: list[float], trans: list[str], out: Path, fps: int, crf: int) -> dict:
+    """WAV defines scene boundaries. Outgoing handles pay for overlaps, not narration.
+    Normalize to cumulative frame boundaries before xfade; reject genuinely truncated inputs.
+    """
+    if not clips or len(clips) != len(durs) or fps <= 0 or any(d <= 0 for d in durs):
+        raise media.MediaError("timeline inválida: clipes/durações/fps")
+    frames, elapsed = [], 0.0
+    previous = 0
+    for clip, dur in zip(clips, durs):
+        elapsed += dur
+        boundary = round(elapsed * fps)
+        frames.append(boundary - previous)
+        previous = boundary
+        actual = media.duration(clip)
+        if abs(actual - dur) > max(.3, 2 / fps):
+            raise media.MediaError(f"sincronia: {clip.name} tem {actual:.3f}s, esperado {dur:.3f}s; refaça a cena")
     kinds = [XFADE.get(t or "cut") for t in trans[:-1]]
-    if not any(kinds):
+    kinds = (kinds + [None] * len(clips))[:len(clips) - 1]
+    formats = [next((s.get("pix_fmt") for s in media.probe(c)["streams"] if s.get("codec_type") == "video"), None) for c in clips]
+    if not any(kinds) and len(set(formats)) == 1 and all(abs(media.duration(c) - n / fps) < .5 / fps for c, n in zip(clips, frames)):
         media.concat(clips, out, out.parent, audio=False)
-        return
-    inputs, pre, chain = [], [], ""
-    for i, c in enumerate(clips):
-        inputs += ["-i", str(c)]
-        pad = TRANS_DUR.get(kinds[i], TRANS_S) if i < len(clips) - 1 and kinds[i] else (0.04 if i < len(clips) - 1 else 0)
-        pre.append(f"[{i}:v]tpad=stop_mode=clone:stop_duration={pad},settb=AVTB,fps={fps}[p{i}]")
-    last, offset = "p0", 0.0
-    for i in range(1, len(clips)):
-        offset += durs[i - 1]
-        k = kinds[i - 1] or "fade"
-        d = TRANS_DUR.get(kinds[i - 1], TRANS_S) if kinds[i - 1] else 0.04
-        chain += f";[{last}][p{i}]xfade=transition={k}:duration={d}:offset={offset:.3f}[x{i}]"
-        last = f"x{i}"
-    graph = ";".join(pre) + chain
-    media.run(["ffmpeg", "-y", *inputs, "-filter_complex", graph, "-map", f"[{last}]", "-c:v", "libx264",
-               "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p", "-an", str(out)])
+    else:
+        inputs, pre, chain = [], [], ""
+        for i, c in enumerate(clips):
+            inputs += ["-i", str(c)]
+            overlap = round(TRANS_DUR.get(kinds[i], TRANS_S) * fps) if i < len(kinds) and kinds[i] else 0
+            # One extra handle frame ensures the endpoint exists; final trim removes it.
+            handle = overlap + 1 if overlap else 0
+            pre.append(f"[{i}:v]fps={fps},format=yuv420p,setsar=1,settb=1/{fps},setpts=N,tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames[i]+handle},setpts=N[p{i}]")
+        last, offset = "p0", 0
+        for i in range(1, len(clips)):
+            offset += frames[i - 1]
+            k = kinds[i - 1]
+            if k:
+                overlap = max(1, round(TRANS_DUR.get(k, TRANS_S) * fps))
+                chain += f";[{last}][p{i}]xfade=transition={k}:duration={overlap/fps:.9f}:offset={offset/fps:.9f}[raw{i}]"
+            else:
+                chain += f";[{last}][p{i}]concat=n=2:v=1:a=0[raw{i}]"
+            chain += f";[raw{i}]fps={fps},settb=1/{fps},setpts=N[x{i}]"
+            last = f"x{i}"
+        graph = ";".join(pre) + chain + f";[{last}]trim=end_frame={sum(frames)},setpts=N[v]"
+        media.run(["ffmpeg", "-y", *inputs, "-filter_complex_threads", "2", "-filter_complex", graph, "-map", "[v]", "-c:v", "libx264",
+                   "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p", "-an", str(out)])
+    actual = media.duration(out)
+    if abs(actual - sum(frames) / fps) > 2 / fps:
+        raise media.MediaError(f"sincronia: montagem truncada ({actual:.3f}s / {sum(durs):.3f}s)")
+    overlaps = [max(1, round(TRANS_DUR.get(k, TRANS_S) * fps)) / fps if k else 0 for k in kinds]
+    return {"scenes": len(clips), "planned_s": sum(durs), "video_s": actual, "overlap_s": sum(overlaps), "handle_s": sum(overlaps), "offsets_s": [sum(frames[:i + 1]) / fps for i in range(len(kinds))]}
 
 
 KIT_KIND = {"whoosh": "whoosh", "impact": "impact", "riser": "riser", "pop": "click", "click": "click", "bass_drop": "boom", "outro": "ding"}

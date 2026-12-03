@@ -244,17 +244,21 @@ async function bundle(db: any, job: { production_id: string | null; reference_id
     const { data: p } = await db.from("productions").select("*, style_profiles(*)").eq("id", job.production_id).single();
     const { data: scenes } = await db.from("scenes").select("*").eq("production_id", job.production_id).order("idx");
     const { data: assets } = await db.from("assets").select("*").or(`production_id.eq.${job.production_id},and(production_id.is.null,source.eq.upload)`);
-    // GAP 2/3: produção sem style_id recebe o perfil v2 só se houver UM candidato do mesmo usuário e da mesma referência.
-    if (p && !p.style_id && p.reference_id) {
+    // Version selection stays inside the same owner/reference; explicitly pinned profiles never drift.
+    if (p && p.reference_id) {
       const { resolveStyleLink } = await import("@/lib/style-link");
-      const { data: cands } = await db.from("style_profiles").select("id,user_id,profile,analyses!inner(reference_id,user_id)").eq("user_id", p.user_id).eq("analyses.reference_id", p.reference_id);
+      const { data: cands, error } = await db.from("style_profiles").select("id,user_id,profile,analysis_id,created_at,analyses!inner(reference_id,user_id,created_at,status)").eq("user_id", p.user_id).eq("analyses.reference_id", p.reference_id);
+      if (error) throw new Error("DNA: não foi possível consultar os perfis da referência");
       const link = resolveStyleLink(p, cands ?? []);
-      out.style_link = { reason: link.reason, style_id: link.styleId, persisted: false };
+      const legacyPinned = p.style_id && p.style_profiles?.profile && !p.style_profiles.profile.structured && (cands ?? []).some((c: any) => c.id === p.style_id);
+      const required = !legacyPinned && (!!p.style_id || (cands ?? []).some((c: any) => c.profile?.structured?.version === 2));
+      out.style_link = { reason: link.reason, style_id: link.styleId, persisted: false, required, error: required && !link.styleId ? `DNA V2 indisponível: ${link.reason}; selecione uma análise válida da mesma referência` : null };
       if (link.styleId) {
         p.style_profiles = (cands ?? []).find((c: any) => c.id === link.styleId);
         // só grava em produção nova (nunca renderizada); antigas recebem o perfil apenas nesta entrega
-        if (!p.output_path) {
-          await db.from("productions").update({ style_id: link.styleId }).eq("id", p.id).eq("user_id", p.user_id).is("style_id", null);
+        if (!p.output_path && !p.style_id) {
+          const { data: saved, error: saveError } = await db.from("productions").update({ style_id: link.styleId }).eq("id", p.id).eq("user_id", p.user_id).is("style_id", null).select("style_id").maybeSingle();
+          if (saveError || !saved) throw new Error("DNA: associação mudou durante o carregamento; tente novamente");
           p.style_id = link.styleId;
           out.style_link.persisted = true;
         }

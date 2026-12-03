@@ -23,7 +23,7 @@ import requests
 import media
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 REVIEWABLE = {"topic", "script", "narration", "visuals", "scenes", "captions", "render"}
 STEPS = ["analyze", "topic", "script", "narration", "visuals", "scenes", "captions", "audio", "render", "validate"]
 
@@ -271,6 +271,13 @@ class Runner:
             ctx["production_plan"] = None
             self.log(job, f"plano de produção ignorado: {err}", level="warn", step="plan")
         self.last_ctx = ctx  # inspeção/testes
+        from style_apply import require_profile
+        try:
+            require_profile(prod, ctx.get("style_link"))
+        except media.MediaError as err:
+            self.log(job, str(err), "error", step="style")
+            self.api.call("save_production", production_id=prod["id"], fields={"status": "failed", "current_step": "style"})
+            raise
         try:
             from style_apply import load_report
             for line in load_report(self._plan(ctx), prod, ctx.get("style_link")):
@@ -523,8 +530,10 @@ class Runner:
         for sc in ctx["scenes"]:
             img, vid = ctx["work"] / f"img_{sc['idx']:03d}.jpg", ctx["work"] / f"vid_{sc['idx']:03d}.mp4"
             src = vid if vid.exists() else img
-            dur = float(sc.get("duration_s") or 0)
-            sig = hashlib.md5(f"{src.name}|{src.stat().st_size if src.exists() else 0}|{src.read_bytes()[:65536] if src.exists() else b''}|{dur:.3f}|{sc.get('motion')}|{(self._scene_plan(ctx, sc) or {}).get('motion', {}).get('value')}|{self._plan(ctx)['cut_seconds']['value'] if self._plan(ctx)['profile_used'] else ''}|{(ctx['prod'].get('settings') or {}).get('frame_mix')}|{ctx['w']}x{ctx['h']}|{fps}|{crf}|split2".encode()).hexdigest()
+            dur = media.duration(ctx["work"] / f"voice_{sc['idx']:03d}.wav")
+            import plan_render
+            effective = {"style": self._plan(ctx), "manual": plan_render.scene_overrides(ctx.get("production_plan"), sc["idx"]), "frame": (ctx["prod"].get("settings") or {}).get("scene_frames")}
+            sig = hashlib.md5(f"{src.name}|{src.stat().st_size if src.exists() else 0}|{src.read_bytes()[:65536] if src.exists() else b''}|{dur:.6f}|{sc.get('motion')}|{json.dumps(effective, sort_keys=True)}|{ctx['w']}x{ctx['h']}|{fps}|{crf}|sync3".encode()).hexdigest()
             out, mark = ctx["work"] / f"clip_{sc['idx']:03d}.mp4", ctx["work"] / f"clip_{sc['idx']:03d}.sig"
             if out.exists() and mark.exists() and mark.read_text() == sig:
                 reused += 1
@@ -552,7 +561,7 @@ class Runner:
     def _plan(self, ctx):
         """Plano de estilo v2 (Fase 3). Sem perfil v2, profile_used=False e o caminho antigo segue intacto."""
         from style_apply import resolve_plan, structured_of
-        key = tuple((sc.get("idx"), sc.get("status"), sc.get("motion"), sc.get("transition")) for sc in ctx["scenes"])
+        key = json.dumps([ctx["prod"].get("style_profiles"), ctx["prod"].get("settings"), [(sc.get("idx"), sc.get("status"), sc.get("motion"), sc.get("transition")) for sc in ctx["scenes"]]], sort_keys=True)
         if ctx.get("_plan_key") != key:
             ctx["plan"] = resolve_plan(structured_of(ctx["prod"].get("style_profiles")), ctx["prod"].get("settings") or {}, ctx["scenes"])
             ctx["_plan_key"] = key
@@ -567,10 +576,13 @@ class Runner:
     def _clip(self, ctx, sc, fps, crf):
         img = Path(ctx["work"] / f"img_{sc['idx']:03d}.jpg")
         vid = Path(ctx["work"] / f"vid_{sc['idx']:03d}.mp4")
-        dur = float(sc.get("duration_s") or media.duration(ctx["work"] / f"voice_{sc['idx']:03d}.wav"))
+        dur = media.duration(ctx["work"] / f"voice_{sc['idx']:03d}.wav")
         out = ctx["work"] / f"clip_{sc['idx']:03d}.mp4"
         ps = ctx["prod"].get("settings") or {}
         mix = [f for f in (ps.get("frame_mix") or []) if f in media.FRAME_RATIOS]
+        layer_mix = self._plan(ctx)["layers"]["frame_mix"]
+        if layer_mix["source"] == "profile":
+            mix = [f for f in layer_mix["value"] if f in media.FRAME_RATIOS]
         if not mix and ctx["h"] > ctx["w"]:
             mix = ["9:16", "9:16", "3:4", "9:16", "1:1"]  # sem tira 16:9 minúscula  # sem DNA de proporções: alterna para não ficar monótono
         frame = (ps.get("scene_frames") or {}).get(str(sc.get("idx"))) or sc.get("frame") or (mix[sc["idx"] % len(mix)] if mix else None)
@@ -604,17 +616,21 @@ class Runner:
             mv = ("zoom_in", "pan_right", "parallax", "zoom_out", "pan_left")[sc["idx"] % 5]
         if ov.get("motion"):
             mv = ov["motion"]  # escolha explícita do usuário vence DNA e padrão
-        media.scene_clip(img, dur, ctx["w"], ctx["h"], fps, mv, out, crf, frame, focus=ov.get("crop"))
+        intensity = self._plan(ctx)["layers"]["motion_intensity"]
+        amount = float(intensity["value"]) * dur if intensity["source"] == "profile" and not ov.get("motion") and not ov.get("crop") else None
+        media.scene_clip(img, dur, ctx["w"], ctx["h"], fps, mv, out, crf, frame, focus=ov.get("crop"), motion_amount=amount)
 
     def step_captions(self, job, ctx):
         from concurrent.futures import ThreadPoolExecutor
+        cap_plan = self._plan(ctx)["caption"]["value"]
+        max_words = max(1, min(12, int((cap_plan.get("clone") or {}).get("words_per_block") or 3)))
         starts, t = [], 0.0
         for sc in ctx["scenes"]:
             starts.append(t)
             t += media.duration(ctx["work"] / f"voice_{sc['idx']:03d}.wav")
         def _al(a):
             sc, st = a
-            return media.aligned_timings(media.clean_tts(sc["narration"]), ctx["work"] / f"voice_{sc['idx']:03d}.wav", start=st)
+            return media.aligned_timings(media.clean_tts(sc["narration"]), ctx["work"] / f"voice_{sc['idx']:03d}.wav", start=st, max_words=max_words)
         with ThreadPoolExecutor(max_workers=6) as ex:
             cues = [c for part in ex.map(_al, zip(ctx["scenes"], starts)) for c in part]
         ps = ctx["prod"].get("settings") or {}
@@ -664,11 +680,14 @@ class Runner:
         trans, tlines = plan_render.boundary_transitions(ctx.get("production_plan"), ctx["scenes"], trans)
         for ln in tlines:
             self.log(job, ln, step="render")
-        fx.transitions(clips, durs, trans, ctx["work"] / "video.mp4", ctx["settings"]["export"]["fps"], ctx["settings"]["export"]["crf"])
+        timing = fx.transitions(clips, durs, trans, ctx["work"] / "video.mp4", ctx["settings"]["export"]["fps"], ctx["settings"]["export"]["crf"])
+        (ctx["work"] / "render_timing.json").write_text(json.dumps(timing, indent=2), encoding="utf-8")
+        self.log(job, f"sincronia: {len(clips)} cenas, plano/voz={sum(durs):.3f}s, vídeo={timing['video_s']:.3f}s; sobreposições={timing['overlap_s']:.3f}s compensadas por handles", step="render")
         # Filtro de cor vai na mesma passada da legenda (um re-encode a menos).
-        grade = media.COLOR_GRADES.get(kps.get("color_grade") or "none")
+        grade_key = plan["layers"]["color_grade"]["value"] or "none"
+        grade = media.COLOR_GRADES.get(grade_key)
         if grade:
-            self.log(job, f"filtro de cor: {kps['color_grade']}", step="render")
+            self.log(job, f"filtro de cor: {grade_key}", step="render")
         cache = Path(self.cfg.get("cache_dir") or ROOT / "cache")
         sfx = None
         if ((ctx["prod"].get("settings") or {}).get("sfx") or "on") == "off":
@@ -692,7 +711,7 @@ class Runner:
         out_dir.mkdir(parents=True, exist_ok=True)
         safe = "".join(c if c.isalnum() or c in " -_" else "_" for c in ctx["prod"]["title"])[:60].strip() or "video"
         tmp = ctx["work"] / "final.mp4"
-        mood = (ctx["prod"].get("settings") or {}).get("music_mood") or "auto"
+        mood = plan["layers"]["music_mood"]["value"] or "auto"
         if mood == "auto":
             mood = fx.guess_mood(ctx["prod"].get("topic") or ctx["prod"].get("title") or "", ctx["scenes"])
             self.log(job, f"clima escolhido automaticamente: {mood}", step="render")
@@ -715,6 +734,8 @@ class Runner:
             self.log(job, f"música: {Path(music).name}", step="render")
         e = ctx["settings"]["export"]
         music_db = library_music_db(ctx["prod"].get("settings") or {}, e["music_volume_db"])
+        if plan["layers"]["music_volume_db"]["source"] == "profile":
+            music_db = float(plan["layers"]["music_volume_db"]["value"])
         if music and music_db != e["music_volume_db"]:
             self.log(job, f"volume da trilha da Biblioteca: {music_db} dB", step="render")
         media.final_mix(ctx["work"] / "video.mp4", ctx["work"] / "voice.wav", "subs.ass" if (ctx["work"] / "subs.ass").exists() else None, tmp, ctx["work"], Path(music) if music else None, music_db, e["voice_target_lufs"], e["crf"], sfx, grade)
