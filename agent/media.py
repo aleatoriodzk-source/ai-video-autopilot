@@ -127,7 +127,7 @@ def require_tools() -> dict:
 
 
 def probe(path: Path) -> dict:
-    out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", str(path)])
+    out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate", "-of", "json", str(path)])
     return json.loads(out)
 
 
@@ -430,19 +430,21 @@ def frame_box(w: int, h: int, frame: str) -> tuple[int, int]:
     return fw - fw % 2, fh - fh % 2
 
 
-def scene_clip(image: Path, dur: float, w: int, h: int, fps: int, motion: str, out: Path, crf: int = 20, frame: str | None = None) -> None:
+def scene_clip(image: Path, dur: float, w: int, h: int, fps: int, motion: str, out: Path, crf: int = 20, frame: str | None = None,
+               focus: dict | None = None) -> None:
+    """focus = enquadramento do editor {x, y (0-1), zoom (1-2.5)}; None = enquadramento automático."""
     if frame in ("16:9", "1:1", "3:4") and h > w:
         # Foto na proporção da referência: Ken Burns na caixa menor e fundo desfocado da própria foto (sem barra preta).
         fw, fh = frame_box(w, h, frame)
         tmp = out.with_name(out.stem + "_fg.mp4")
-        scene_clip(image, dur, fw, fh, fps, motion, tmp, crf)
+        scene_clip(image, dur, fw, fh, fps, motion, tmp, crf, focus=focus)
         n = max(1, int(round(dur * fps)))
         run(["ffmpeg", "-y", "-i", str(tmp), "-vf", f"{framed_filter(fw, fh, w, h, frame, None)},format=yuv420p,setsar=1",
              "-frames:v", str(n), "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-an", str(out)])
         tmp.unlink(missing_ok=True)
         return
     n = max(1, int(round(dur * fps)))
-    if motion == "parallax" and not white_background(image):
+    if motion == "parallax" and not focus and not white_background(image):
         # V4: Parallax 2.5D leve — fundo desfocado desliza para um lado, foto principal aproxima e desliza para o outro.
         fw, fh = int(w * 0.86) // 2 * 2, int(h * 0.86) // 2 * 2
         fc = (f"[0:v]split[a][b];"
@@ -462,7 +464,9 @@ def scene_clip(image: Path, dur: float, w: int, h: int, fps: int, motion: str, o
         base = (f"scale={int(w * 1.7)}:{int(h * 1.7)}:force_original_aspect_ratio=decrease,"
                 f"colorkey=0xFFFFFF:0.12:0.08,pad={w * 2}:{h * 2}:(ow-iw)/2:(oh-ih)/2:color=0x0d0e12,format=yuv420p,vignette,")
     else:
-        base = f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2}:(iw-ow)/2:(ih-oh)*0.2,"
+        fz, fx_, fy = (focus["zoom"], focus["x"], focus["y"]) if focus else (1.0, 0.5, 0.2)
+        sw2, sh2 = int(w * 2 * fz) // 2 * 2, int(h * 2 * fz) // 2 * 2
+        base = f"scale={sw2}:{sh2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2}:(iw-ow)*{fx_:.4f}:(ih-oh)*{fy:.4f},"
     vf = (base +
           f"zoompan=z='{z}':x='{x}':y='{y}':d={n}:s={w}x{h}:fps={fps},format=yuv420p")
     run(["ffmpeg", "-y", "-i", str(image), "-vf", vf, "-frames:v", str(n), "-r", str(fps),
@@ -577,7 +581,8 @@ def split_plan(dur: float, cut_s: float, total: float) -> tuple[list[float], str
     return pieces, f"{len(pieces)} planos (alvo {cut_s:.2f}s)"
 
 
-def video_clip(src: Path, dur: float, w: int, h: int, fps: int, out: Path, crf: int = 20, cut_s: float = 0, frame: str | None = None) -> tuple[list[float], str]:
+def video_clip(src: Path, dur: float, w: int, h: int, fps: int, out: Path, crf: int = 20, cut_s: float = 0, frame: str | None = None,
+               focus: dict | None = None) -> tuple[list[float], str]:
     """Corta/repete o trecho para a duração da cena, mantendo o personagem no quadro (smart crop).
     Com cut_s, faz cortes secos dentro da cena (pedaços de pontos diferentes do trecho) no ritmo da referência."""
     total = duration(src) or dur
@@ -595,13 +600,13 @@ def video_clip(src: Path, dur: float, w: int, h: int, fps: int, out: Path, crf: 
             part = out.with_name(f"{out.stem}_p{i}.mp4")
             each = n / fps
             off = max(0.0, (total - each)) * i / max(1, k - 1)
-            _video_part(src, off, each, w, h, fps, part, crf, total, frame)
+            _video_part(src, off, each, w, h, fps, part, crf, total, frame, focus=focus)
             parts.append(part)
         concat(parts, out, out.parent, audio=False)
         for p in parts:
             p.unlink(missing_ok=True)
         return [n / fps for n in frames], why
-    _video_part(src, 0, dur, w, h, fps, out, crf, total, frame, ramp=dur >= 2.5 and total >= dur * 1.05)
+    _video_part(src, 0, dur, w, h, fps, out, crf, total, frame, ramp=dur >= 2.5 and total >= dur * 1.05, focus=focus)
     return pieces, why
 
 
@@ -633,7 +638,8 @@ def _anti_reuse(seed: str, w: int, h: int) -> str:
     return f"scale={zw}:{zh},crop={w}:{h}:{ox}:{oy},eq=brightness={br:.3f}:saturation={sat:.3f},noise=alls=3:allf=t,"
 
 
-def _video_part(src: Path, start: float, dur: float, w: int, h: int, fps: int, out: Path, crf: int, total: float, frame: str | None = None, ramp: bool = False) -> None:
+def _video_part(src: Path, start: float, dur: float, w: int, h: int, fps: int, out: Path, crf: int, total: float, frame: str | None = None, ramp: bool = False,
+               focus: dict | None = None) -> None:
     n = max(1, int(round(dur * fps)))
     # V4 Speed Ramp: 70% da cena a 1.15x e o clímax final a 0.65x — mesma duração total, voz continua em sincronia.
     sp = f"setpts='if(lt(T,{dur * 0.805:.3f}),T/1.15,{dur * 0.7:.3f}+(T-{dur * 0.805:.3f})/0.65)/TB'," if ramp else ""
@@ -648,7 +654,16 @@ def _video_part(src: Path, start: float, dur: float, w: int, h: int, fps: int, o
         cw, ch, cxo, cyo = crop
         pre = f"crop={cw}:{ch}:{cxo}:{cyo},"
         sw, sh = cw, ch
-    cx = subject_center_x(src, total) if sw / max(1, sh) > (w / h) * 1.15 else None
+    if focus and focus["zoom"] > 1.001:
+        # Zoom do editor: recorta a região escolhida antes do smart crop.
+        z = focus["zoom"]
+        zw, zh = int(sw / z) // 2 * 2, int(sh / z) // 2 * 2
+        pre += f"crop={zw}:{zh}:{int((sw - zw) * focus['x'])}:{int((sh - zh) * focus['y'])},"
+        sw, sh = zw, zh
+    if focus:
+        cx = focus["x"]  # foco escolhido pelo usuário vence a detecção automática
+    else:
+        cx = subject_center_x(src, total) if sw / max(1, sh) > (w / h) * 1.15 else None
     vf = f"setpts=PTS-STARTPTS,{sp}{pre}{reframe_filter(sw, sh, w, h, cx, frame)},{_anti_reuse(out.stem, w, h)}fps={fps},format=yuv420p,setsar=1"
     run(["ffmpeg", "-y", "-ss", f"{start:.2f}", "-i", str(src), "-vf", vf + ",tpad=stop_mode=clone:stop_duration=60", "-frames:v", str(n), "-r", str(fps),
          "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-an", str(out)])
@@ -687,7 +702,9 @@ def final_mix(video: Path, voice: Path, subs_name: str | None, out: Path, workdi
     if sfx and sfx.exists():
         inputs += ["-i", str(sfx)]
         mix.append(f"[{n}:a]")
-    af += f";{''.join(mix)}amix=inputs={len(mix)}:duration=first:normalize=0[a]" if len(mix) > 1 else ";[vo]anull[a]"
+    af += f";{''.join(mix)}amix=inputs={len(mix)}:duration=first:normalize=0[am]" if len(mix) > 1 else ";[vo]anull[am]"
+    # Música e SFX somam volume à voz: normaliza a mistura inteira no alvo (ex.: -14 LUFS), ainda na passada só de áudio.
+    af += f";[am]loudnorm=I={lufs}:TP=-1.5:LRA=11[a]"
     # Áudio em passada separada: no FFmpeg 8, loudnorm no mesmo grafo que o vídeo perdia ~3 s de áudio
     # (buraco nos timestamps AAC, medido no MP4 final). Mixar para WAV e depois juntar não perde nada.
     mixed = workdir / f"{Path(out.name).stem}_mix.wav"
@@ -702,7 +719,15 @@ def final_mix(video: Path, voice: Path, subs_name: str | None, out: Path, workdi
     mixed.unlink(missing_ok=True)
 
 
-def validate(out: Path, expected_s: float, w: int, h: int) -> dict:
+def measure_lufs(path: Path) -> float | None:
+    """Loudness integrada (LUFS, EBU R128) medida no arquivo final, não no plano."""
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn", "-af", "ebur128", "-f", "null", "-"],
+                       capture_output=True, text=True, env=safe_env())
+    m = re.findall(r"I:\s+(-?[\d.]+)\s+LUFS", p.stderr)
+    return float(m[-1]) if m else None
+
+
+def validate(out: Path, expected_s: float, w: int, h: int, target_lufs: float | None = None, fps: int | None = None) -> dict:
     issues: list[str] = []
     if not out.exists() or out.stat().st_size < 10_000:
         return {"ok": False, "issues": ["arquivo final ausente ou vazio"]}
@@ -722,4 +747,21 @@ def validate(out: Path, expected_s: float, w: int, h: int) -> dict:
     p = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-f", "null", "-"], capture_output=True, text=True)
     if p.stderr.strip():
         issues.append("erros de decodificação: " + p.stderr[:300])
-    return {"ok": not issues, "issues": issues, "duration_s": round(d, 2), "size_bytes": out.stat().st_size, "resolution": f"{v.get('width')}x{v.get('height')}"}
+    rep = {"duration_s": round(d, 2), "size_bytes": out.stat().st_size, "resolution": f"{v.get('width')}x{v.get('height')}"}
+    try:
+        num, den = (v.get("avg_frame_rate") or "0/1").split("/")
+        rep["fps"] = round(float(num) / float(den), 2) if float(den) else None
+    except ValueError:
+        rep["fps"] = None
+    if fps and rep["fps"] and abs(rep["fps"] - fps) > 0.5:
+        issues.append(f"fps {rep['fps']} difere do esperado {fps}")
+    if target_lufs is not None and "audio" in kinds:
+        lu = measure_lufs(out)
+        rep["loudness_lufs"] = lu
+        rep["target_lufs"] = target_lufs
+        # Aviso, não reprovação: um volume um pouco fora do alvo não justifica refazer o vídeo.
+        if lu is None:
+            rep["warnings"] = ["não consegui medir o volume do vídeo final"]
+        elif abs(lu - target_lufs) > 2.0:
+            rep["warnings"] = [f"volume final {lu:.1f} LUFS longe do alvo {target_lufs:.0f} LUFS"]
+    return {"ok": not issues, "issues": issues, **rep}

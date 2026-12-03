@@ -45,6 +45,8 @@ export const PlanScene = z.object({
   caption: z.object({ text: z.string().nullable(), style: z.string().nullable() }),
   sfx: z.string().nullable(),
   needs_review: z.boolean(),
+  /** Campos ajustados pelo usuário no editor; só eles mandam no render (Bloco 4). Ausente = nada ajustado. */
+  user_set: z.array(z.enum(["crop", "motion", "transition_in"])).optional(),
 });
 export type PlanScene = z.infer<typeof PlanScene>;
 
@@ -126,12 +128,14 @@ function sceneFrom(sc: SceneRow, i: number, total: number, dir: ProductionPlan["
   const intent = intentFor(i, total);
   const want = intent === "hook" ? (dir.hook_media.value === "video" ? "video" : "any") : dir.media_rule.value === "image_only" ? "image" : "any";
   const trans = dir.transitions.value;
+  const us = new Set(prev?.user_set ?? []);
   return {
+    ...(prev?.user_set?.length ? { user_set: prev.user_set } : {}),
     idx: sc.idx, intent, narration: sc.narration ?? "",
     duration_s: num(sc.duration_s) ?? num(sc.audio_duration_s),
     media: { want, active: { asset_id: sc.asset_id ?? null, branch: prev?.media.active.branch ?? null }, options: prev?.media.options ?? [], manual_lock: false },
-    motion: sc.motion || dir.motion_default.value,
-    transition_in: i === 0 ? "cut" : sc.transition || trans[i % trans.length] || "cut",
+    motion: us.has("motion") && prev ? prev.motion : sc.motion || dir.motion_default.value,
+    transition_in: us.has("transition_in") && prev ? prev.transition_in : i === 0 ? "cut" : sc.transition || trans[i % trans.length] || "cut",
     crop: prev?.crop ?? { mode: "auto", x: 0.5, y: 0.5, zoom: 1 },
     caption: { text: sc.caption ?? null, style: dir.caption_style.value },
     sfx: dir.sfx_policy.value === "off" ? null : sc.sfx ?? null,
@@ -213,5 +217,35 @@ export function mergeAgentOptions(plan: ProductionPlan, entries: AgentSceneOptio
       const options = [a, same ? undefined : b].filter((o): o is Candidate => !!o);
       const active = s.media.manual_lock || !a ? s.media.active : { asset_id: a.asset_id, branch: "A" as const };
       return { ...s, media: { ...s.media, options, active } };
+    }) };
+}
+
+export const FRAMING_MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right", "parallax"] as const;
+export const FRAMING_TRANSITIONS = ["cut", "fade", "flash", "zoom", "whip", "glitch"] as const;
+export type SceneFraming = { idx: number; crop?: { x: number; y: number; zoom: number } | null | undefined; motion?: string | null | undefined; transition_in?: string | null | undefined };
+
+/** Ajuste de enquadramento/movimento/transição do editor. null = volta ao automático (sai de user_set). */
+export function applySceneFraming(plan: ProductionPlan, edits: SceneFraming[]): ProductionPlan {
+  if (!edits.length) return plan;
+  const by = new Map(edits.map((e) => [e.idx, e]));
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  return { ...plan, revision: plan.revision + 1, generated_by: "nle", generated_at: new Date().toISOString(),
+    scenes: plan.scenes.map((s) => {
+      const e = by.get(s.idx);
+      if (!e) return s;
+      const us = new Set(s.user_set ?? []);
+      const next: PlanScene = { ...s };
+      if (e.crop !== undefined) {
+        if (e.crop) { next.crop = { mode: "fill", x: clamp(e.crop.x, 0, 1), y: clamp(e.crop.y, 0, 1), zoom: clamp(e.crop.zoom, 1, 2.5) }; us.add("crop"); }
+        else { next.crop = { mode: "auto", x: 0.5, y: 0.5, zoom: 1 }; us.delete("crop"); }
+      }
+      if (e.motion !== undefined) {
+        if (e.motion && (FRAMING_MOTIONS as readonly string[]).includes(e.motion)) { next.motion = e.motion; us.add("motion"); } else us.delete("motion");
+      }
+      if (e.transition_in !== undefined) {
+        if (e.transition_in && (FRAMING_TRANSITIONS as readonly string[]).includes(e.transition_in)) { next.transition_in = e.transition_in; us.add("transition_in"); } else us.delete("transition_in");
+      }
+      next.user_set = [...us].sort() as PlanScene["user_set"];
+      return next;
     }) };
 }

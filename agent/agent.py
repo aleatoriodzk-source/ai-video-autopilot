@@ -23,7 +23,7 @@ import requests
 import media
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.8"
+VERSION = "0.2.9"
 REVIEWABLE = {"topic", "script", "narration", "visuals", "scenes", "captions", "render"}
 STEPS = ["analyze", "topic", "script", "narration", "visuals", "scenes", "captions", "audio", "render", "validate"]
 
@@ -569,11 +569,15 @@ class Runner:
         if ctx["h"] > ctx["w"] and ps.get("format", "short") != "long":
             from selection_rules import vertical_frames
             frame = vertical_frames(ctx["scenes"], mix, ps.get("scene_frames")).get(sc["idx"], frame)
+        import plan_render
+        ov = plan_render.scene_overrides(ctx.get("production_plan"), sc["idx"])
+        if ov:
+            self.log(ctx.get("job") or {}, f"cena {sc['idx'] + 1}: ajuste do editor aplicado ({', '.join(sorted(ov))})", step="render")
         if vid.exists():
             cut = float(ps.get("cut_seconds") or 0)
             if self._plan(ctx)["profile_used"]:
                 cut = float(self._plan(ctx)["cut_seconds"]["value"] or 0)
-            pieces, why = media.video_clip(vid, dur, ctx["w"], ctx["h"], fps, out, crf, cut, frame)
+            pieces, why = media.video_clip(vid, dur, ctx["w"], ctx["h"], fps, out, crf, cut, frame, focus=ov.get("crop"))
             ctx.setdefault("split_log", {})[sc["idx"]] = {"pieces": [round(p, 3) for p in pieces], "reason": why}
             if cut:
                 self.log(ctx.get("job") or {}, f"cena {sc['idx'] + 1}: {why} → {[round(p, 2) for p in pieces]}", step="render")
@@ -590,7 +594,9 @@ class Runner:
         elif not sc.get("motion") and not km.get("main_move"):
             # Sem fórmula da referência: alterna o movimento para nenhuma foto parecer slide.
             mv = ("zoom_in", "pan_right", "parallax", "zoom_out", "pan_left")[sc["idx"] % 5]
-        media.scene_clip(img, dur, ctx["w"], ctx["h"], fps, mv, out, crf, frame)
+        if ov.get("motion"):
+            mv = ov["motion"]  # escolha explícita do usuário vence DNA e padrão
+        media.scene_clip(img, dur, ctx["w"], ctx["h"], fps, mv, out, crf, frame, focus=ov.get("crop"))
 
     def step_captions(self, job, ctx):
         from concurrent.futures import ThreadPoolExecutor
@@ -646,6 +652,10 @@ class Runner:
             self.log(job, f"transições clonadas da referência: {', '.join(sorted(set(trans)))}", step="render")
         else:
             trans = [sc.get("transition") or "cut" for sc in ctx["scenes"]]
+        import plan_render
+        trans, tlines = plan_render.boundary_transitions(ctx.get("production_plan"), ctx["scenes"], trans)
+        for ln in tlines:
+            self.log(job, ln, step="render")
         fx.transitions(clips, durs, trans, ctx["work"] / "video.mp4", ctx["settings"]["export"]["fps"], ctx["settings"]["export"]["crf"])
         # Filtro de cor vai na mesma passada da legenda (um re-encode a menos).
         grade = media.COLOR_GRADES.get(kps.get("color_grade") or "none")
@@ -717,7 +727,12 @@ class Runner:
     def step_validate(self, job, ctx):
         final = ctx.get("final") or Path(ctx["prod"].get("output_path") or "")
         expected = sum(media.duration(ctx["work"] / f"voice_{sc['idx']:03d}.wav") for sc in ctx["scenes"])
-        rep = media.validate(Path(final), expected, ctx["w"], ctx["h"])
+        e = ctx["settings"]["export"]
+        rep = media.validate(Path(final), expected, ctx["w"], ctx["h"], float(e.get("voice_target_lufs") or -14), int(e.get("fps") or 30))
+        for wmsg in rep.get("warnings") or []:
+            self.log(job, wmsg, "warn", "validate")
+        if rep.get("loudness_lufs") is not None:
+            self.log(job, f"MP4 final medido: {rep['resolution']}, {rep.get('fps')} fps, {rep['loudness_lufs']:.1f} LUFS", step="validate")
         imgs = [sc.get("asset_id") for sc in ctx["scenes"] if sc.get("asset_id")]
         if imgs and len(set(imgs)) < len(imgs) * 0.6:
             rep["issues"].append("imagens repetidas em excesso")

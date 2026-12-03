@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { getProductionPlan, savePlanChoices, requestSceneResearch } from "@/lib/creative-director.functions";
+import { getProductionPlan, savePlanChoices, requestSceneResearch, savePlanFraming } from "@/lib/creative-director.functions";
 import { activeJob, redoStep } from "@/lib/jobs";
-import type { Candidate, PlanScene } from "@/lib/production-plan";
+import { FRAMING_MOTIONS, FRAMING_TRANSITIONS, type Candidate, type PlanScene } from "@/lib/production-plan";
 
 type Choice = { idx: number; asset_id: string | null; branch: "A" | "B" | null; locked: boolean };
 type State = Record<number, Choice>;
@@ -13,6 +13,65 @@ const INTENT: Record<string, string> = { hook: "Gancho", build: "Desenvolvimento
 const RIGHTS: Record<string, string> = { licensed_verified: "Licença verificada", public_domain_verified: "Domínio público verificado", use_under_review: "Uso sujeito a avaliação", unknown: "Direitos desconhecidos", restricted: "Restrito" };
 const VERIF: Record<string, string> = { verified: "Conferida pela IA", unverified: "Não conferida", pending: "Aguardando conferência" };
 const btn = "rounded-md border border-border px-2.5 py-1 text-xs hover:bg-accent disabled:opacity-40";
+
+const MOTION_LABEL: Record<string, string> = { zoom_in: "Aproximar", zoom_out: "Afastar", pan_left: "Deslizar para a esquerda", pan_right: "Deslizar para a direita", parallax: "Profundidade (2.5D)" };
+const TRANS_LABEL: Record<string, string> = { cut: "Corte seco", fade: "Dissolver", flash: "Flash branco", zoom: "Zoom", whip: "Chicote", glitch: "Glitch" };
+type Framing = { crop: { x: number; y: number; zoom: number } | null; motion: string | null; transition_in: string | null };
+const framingOf = (s: PlanScene): Framing => {
+  const us = new Set(s.user_set ?? []);
+  return { crop: us.has("crop") ? { x: s.crop.x, y: s.crop.y, zoom: s.crop.zoom } : null, motion: us.has("motion") ? s.motion : null, transition_in: us.has("transition_in") ? s.transition_in : null };
+};
+
+/** Enquadramento, movimento e transição de uma cena. Salva sozinho e vale no próximo render. */
+function FramingEditor({ s, productionId, onChange }: { s: PlanScene; productionId: string; onChange: () => void }) {
+  const save = useServerFn(savePlanFraming);
+  const [f, setF] = useState<Framing>(() => framingOf(s));
+  const [open, setOpen] = useState(!!(s.user_set ?? []).length);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    const t = setTimeout(async () => {
+      try { await save({ data: { productionId, edits: [{ idx: s.idx, ...f }] } }); onChange(); }
+      catch { toast.error(`Não consegui salvar o enquadramento da cena ${s.idx + 1}.`); }
+    }, 700);
+    return () => clearTimeout(t);
+  }, [f, productionId, s.idx, save, onChange]);
+  const crop = f.crop ?? { x: 0.5, y: 0.5, zoom: 1 };
+  const setCrop = (k: "x" | "y" | "zoom", v: number) => setF((p) => ({ ...p, crop: { ...(p.crop ?? { x: 0.5, y: 0.5, zoom: 1 }), [k]: v } }));
+  const sel = "min-w-0 rounded-md border border-input bg-background px-2 py-1 text-xs";
+  if (!open) return <button className={btn + " mt-2"} onClick={() => setOpen(true)}>Ajustar enquadramento e movimento</button>;
+  return (
+    <div className="mt-2 space-y-2 rounded-md bg-muted/40 p-2 text-xs">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+        <span className="min-w-0 font-semibold">Enquadramento e movimento {f.crop || f.motion || f.transition_in ? "· seu ajuste" : "· automático"}</span>
+        <button className={btn} onClick={() => setF({ crop: null, motion: null, transition_in: null })}>Voltar ao automático</button>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {([["x", "Foco horizontal", 0, 1, 0.05], ["y", "Foco vertical", 0, 1, 0.05], ["zoom", "Zoom", 1, 2.5, 0.1]] as const).map(([k, lab, lo, hi, st]) => (
+          <label key={k} className="grid gap-1">
+            <span className="text-muted-foreground">{lab}: {k === "zoom" ? `${crop.zoom.toFixed(1)}x` : `${Math.round(crop[k] * 100)}%`}{!f.crop ? " (auto)" : ""}</span>
+            <input type="range" min={lo} max={hi} step={st} value={crop[k]} onChange={(e) => setCrop(k, Number(e.target.value))} aria-label={`${lab} da cena ${s.idx + 1}`} />
+          </label>
+        ))}
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="grid gap-1"><span className="text-muted-foreground">Movimento da foto</span>
+          <select className={sel} value={f.motion ?? ""} onChange={(e) => setF((p) => ({ ...p, motion: e.target.value || null }))}>
+            <option value="">Automático (segue a referência)</option>
+            {FRAMING_MOTIONS.map((m) => <option key={m} value={m}>{MOTION_LABEL[m]}</option>)}
+          </select></label>
+        {s.idx > 0 ? (
+          <label className="grid gap-1"><span className="text-muted-foreground">Transição de entrada</span>
+            <select className={sel} value={f.transition_in ?? ""} onChange={(e) => setF((p) => ({ ...p, transition_in: e.target.value || null }))}>
+              <option value="">Automática (segue a referência)</option>
+              {FRAMING_TRANSITIONS.map((m) => <option key={m} value={m}>{TRANS_LABEL[m]}</option>)}
+            </select></label>
+        ) : null}
+      </div>
+      <p className="text-muted-foreground">Vale no próximo "Aplicar no vídeo". Em vídeos, só o foco e o zoom são usados.</p>
+    </div>
+  );
+}
 
 const fromScene = (s: PlanScene): Choice => ({ idx: s.idx, asset_id: s.media.active.asset_id, branch: s.media.active.branch, locked: s.media.manual_lock });
 
@@ -64,6 +123,7 @@ export function PlanABPanel({ productionId }: { productionId: string }) {
     window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
   }, [undo, redo]);
 
+  const markDirty = useCallback(() => setDirtyMedia(true), []);
   if (isLoading) return <div className="text-xs text-muted-foreground">Carregando o plano de direção…</div>;
   if (error || !data) return <div className="text-xs text-destructive">Não consegui abrir o plano de direção.</div>;
 
@@ -135,6 +195,7 @@ export function PlanABPanel({ productionId }: { productionId: string }) {
                   className="min-w-0 rounded-md border border-input bg-background px-2 py-1 text-xs" />
                 <button className={btn} onClick={() => void askSearch(s.idx)}>Buscar de novo</button>
               </div>
+              <FramingEditor s={s} productionId={productionId} onChange={markDirty} />
             </li>
           );
         })}

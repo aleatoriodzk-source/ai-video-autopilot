@@ -33,3 +33,5 @@
 - NLE A/B choices autosave via savePlanChoices (src/lib/creative-director.functions.ts), applied with applySceneChoices on the latest stored plan, never on a stale client copy — avoids overwriting agent updates.
 - Stage 5 publishes A/B options once per run via the agent action plan_options (agent/plan_options.py + mergeAgentOptions): A = approved media, B = cinematic edit found by metadata only (lazy download when chosen), never a duplicate of A — avoids races between scene workers and extra downloads.
 - Editor research queries live in productions.settings.scene_research and a locked B choice enters the scene checkpoint signature only when present — only the changed scenes are redone and old productions keep their checkpoints.
+- The plan drives the render only for a scene's `user_set` fields (crop/motion/transition_in via savePlanFraming → agent/plan_render.py); others keep the DNA path — old productions unchanged.
+- final_mix loudnorms the whole mix in the audio pass; step_validate measures fps/LUFS on the final MP4, LUFS drift is a warning only — avoids needless re-renders.

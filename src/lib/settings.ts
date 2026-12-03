@@ -13,7 +13,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   voice: { provider: "piper", piper_voice: "pt_BR-faber-medium", length_scale: 1.0, sentence_silence: 0.3, noise_scale: 0.667, elevenlabs_voice_id: "" },
   ai: { text_provider: "auto", allow_ai_images: false, confirm_paid: true, image_model: "lovable/image-fast" },
   visuals: { prefer: ["upload", "pexels", "ai_image"], avoid_repeat_window: 4 },
-  export: { resolution: "1080p", fps: 30, crf: 20, music_volume_db: -20, voice_target_lufs: -16, output_dir: "" },
+  export: { resolution: "1080p", fps: 30, crf: 20, music_volume_db: -20, voice_target_lufs: -14, output_dir: "" },
   prices: { ai_text_per_mtok: null, ai_image_each: null, tts_per_kchar: null },
   limits: { max_usd_per_task: null, max_usd_per_month: null, max_ai_images_per_video: 6 },
 };
