@@ -181,3 +181,17 @@ export function lockSceneMedia(plan: ProductionPlan, idx: number, assetId: strin
   return { ...plan, revision: plan.revision + 1, generated_by: "nle", generated_at: new Date().toISOString(),
     scenes: plan.scenes.map((s) => (s.idx === idx ? { ...s, needs_review: false, media: { ...s.media, active: { asset_id: assetId, branch }, manual_lock: true } } : s)) };
 }
+
+export type SceneChoice = { idx: number; asset_id: string | null; branch: "A" | "B" | null; locked: boolean };
+
+/** Aplica escolhas do NLE (A/B, trava ou destrava) sobre o plano atual; cenas não citadas ficam intactas. */
+export function applySceneChoices(plan: ProductionPlan, choices: SceneChoice[]): ProductionPlan {
+  if (!choices.length) return plan;
+  const by = new Map(choices.map((c) => [c.idx, c]));
+  return { ...plan, revision: plan.revision + 1, generated_by: "nle", generated_at: new Date().toISOString(),
+    scenes: plan.scenes.map((s) => {
+      const c = by.get(s.idx);
+      if (!c) return s;
+      return { ...s, needs_review: c.locked ? false : s.needs_review, media: { ...s.media, active: { asset_id: c.asset_id, branch: c.branch }, manual_lock: c.locked } };
+    }) };
+}

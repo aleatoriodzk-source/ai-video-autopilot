@@ -30,3 +30,4 @@
 - visuals._subprocess tracks child processes and visuals.CANCEL kills them on pause/cancel — the agent must pick up the next job immediately.
 - production_plan v2 (src/lib/production-plan.ts, Zod) is the single direction contract, stored in productions.production_plan; NULL/invalid plans are derived from scenes on read and never written back, and manual_lock scenes are never overwritten by automatic regeneration — keeps old productions working and protects manual choices.
 - The Creative Director (buildPlan) is deterministic (DNA v2 + user overrides + defaults, no AI call); the agent validates the plan in agent/production_plan.py and falls back to the scene path when invalid — zero extra cost and no crash on bad plans.
+- NLE A/B choices autosave via savePlanChoices (src/lib/creative-director.functions.ts), applied with applySceneChoices on the latest stored plan, never on a stale client copy — avoids overwriting agent updates.

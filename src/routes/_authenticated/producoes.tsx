@@ -10,6 +10,7 @@ import { PageHeader, StatusBadge, Empty } from "@/components/app/ui";
 import { activeJob, setJobStatus, startProduction } from "@/lib/jobs";
 import { generateScript, postKit } from "@/lib/ai.functions";
 import { SceneEditor } from "@/components/app/SceneEditor";
+import { PlanABPanel } from "@/components/app/PlanABPanel";
 import { JobStatus } from "@/components/app/JobStatus";
 import { ScriptView } from "@/components/app/ScriptView";
 import { suggestedSeconds } from "@/lib/duration";
@@ -294,6 +295,7 @@ function Producoes() {
                 </div>
                 {p.status !== "draft" && <JobStatus productionId={p.id} />}
                 <details open><summary className="cursor-pointer text-sm font-semibold">Linha do tempo</summary><Timeline productionId={p.id} /></details>
+                {s ? <details><summary className="cursor-pointer text-sm font-semibold">Escolhas A/B por cena</summary><div className="mt-2"><PlanABPanel productionId={p.id} /></div></details> : null}
                 {(p.validation as { audit?: Audit } | null)?.audit ? <AuditReport audit={(p.validation as { audit: Audit }).audit} /> : null}
                 {p.preview_path ? <Versions current={p.preview_path} versions={(p.versions as Version[] | null) ?? []} /> : p.output_path ? <div className="text-xs text-muted-foreground">Salvo só no computador: {p.output_path}</div> : null}
                 <div className="flex flex-wrap gap-2">

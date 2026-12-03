@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { buildPlan, readPlan, lockSceneMedia, ProductionPlan, type PlanRead } from "./production-plan";
+import { buildPlan, readPlan, lockSceneMedia, applySceneChoices, ProductionPlan, type PlanRead } from "./production-plan";
 
 async function load(supabase: any, productionId: string) {
   const { data: prod, error } = await supabase.from("productions").select("id,aspect,style_id,reference_id,settings,production_plan,style_profiles(profile)").eq("id", productionId).maybeSingle();
@@ -42,4 +42,18 @@ export const lockPlanSceneMedia = createServerFn({ method: "POST" })
     const { error } = await context.supabase.from("productions").update({ production_plan: plan }).eq("id", prod.id);
     if (error) throw new Error("Não foi possível salvar a escolha");
     return { plan };
+  });
+
+const Choice = z.object({ idx: z.number().int().min(0), asset_id: z.string().nullable(), branch: z.enum(["A", "B"]).nullable(), locked: z.boolean() });
+
+/** Autosave do NLE: aplica as escolhas sobre o plano mais recente (nunca sobre uma cópia velha). */
+export const savePlanChoices = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => Id.extend({ choices: z.array(Choice).max(500) }).parse(d))
+  .handler(async ({ data, context }) => {
+    const { prod, scenes, profile } = await load(context.supabase, data.productionId);
+    const plan = ProductionPlan.parse(applySceneChoices(readPlan(prod, scenes, profile).plan, data.choices));
+    const { error } = await context.supabase.from("productions").update({ production_plan: plan }).eq("id", prod.id);
+    if (error) throw new Error("Não foi possível salvar as escolhas");
+    return { revision: plan.revision };
   });
