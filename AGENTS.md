@@ -34,5 +34,5 @@
 - Stage 5 publishes A/B options once per run via the agent action plan_options (agent/plan_options.py + mergeAgentOptions): A = approved media, B = cinematic edit found by metadata only (lazy download when chosen), never a duplicate of A — avoids races between scene workers and extra downloads.
 - Editor research queries live in productions.settings.scene_research and a locked B choice enters the scene checkpoint signature only when present — only the changed scenes are redone and old productions keep their checkpoints.
 - The plan drives the render only for a scene's `user_set` fields (crop/motion/transition_in via savePlanFraming → agent/plan_render.py); others keep the DNA path — old productions unchanged.
-- final_mix loudnorms the whole mix in the audio pass; step_validate measures fps/LUFS on the final MP4, LUFS drift is a warning only — avoids needless re-renders.
-- Library picks (color_grade, caption_resolved, sfx_kinds, music_db) reach productions.settings only via libraryToSettings (src/lib/library-presets.ts) and are stored in user_settings.data.biblioteca; the agent applies sfx_kinds only when the reference has no SFX kit — reference DNA wins over the Library.
+- final_mix loudnorms the whole mix; step_validate measures fps/LUFS on the final MP4 (LUFS drift = warning).
+- Library picks reach productions.settings only via libraryToSettings and live in user_settings.data.biblioteca; sfx_kinds apply only without a reference SFX kit — reference DNA wins.
