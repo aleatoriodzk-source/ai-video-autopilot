@@ -34,3 +34,19 @@ export async function pushChannels() {
   };
   await supabase.from("user_settings").upsert({ user_id: r.uid, data: data as never });
 }
+
+// Pacote da Biblioteca (filtro, legenda, SFX, volume da trilha) guardado na conta, com cópia local.
+export async function pullLibrary(): Promise<Record<string, unknown> | null> {
+  const r = await read();
+  const lib = r?.data["biblioteca"] as Record<string, unknown> | undefined;
+  if (lib) localStorage.setItem("biblioteca-escolha", JSON.stringify(lib));
+  return lib ?? null;
+}
+
+export async function pushLibrary(lib: Record<string, unknown>): Promise<boolean> {
+  localStorage.setItem("biblioteca-escolha", JSON.stringify(lib));
+  const r = await read();
+  if (!r) return false;
+  const { error } = await supabase.from("user_settings").upsert({ user_id: r.uid, data: { ...r.data, biblioteca: lib } as never });
+  return !error;
+}

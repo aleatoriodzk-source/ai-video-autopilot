@@ -35,3 +35,4 @@
 - Editor research queries live in productions.settings.scene_research and a locked B choice enters the scene checkpoint signature only when present — only the changed scenes are redone and old productions keep their checkpoints.
 - The plan drives the render only for a scene's `user_set` fields (crop/motion/transition_in via savePlanFraming → agent/plan_render.py); others keep the DNA path — old productions unchanged.
 - final_mix loudnorms the whole mix in the audio pass; step_validate measures fps/LUFS on the final MP4, LUFS drift is a warning only — avoids needless re-renders.
+- Library picks (color_grade, caption_resolved, sfx_kinds, music_db) reach productions.settings only via libraryToSettings (src/lib/library-presets.ts) and are stored in user_settings.data.biblioteca; the agent applies sfx_kinds only when the reference has no SFX kit — reference DNA wins over the Library.

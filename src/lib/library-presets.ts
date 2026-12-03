@@ -44,3 +44,19 @@ export const MUSIC: MusicMood[] = [
 
 export type LibraryChoice = { color: string; caption: string; sfx: string[]; music: string; duckDb: number };
 export const DEFAULT_CHOICE: LibraryChoice = { color: "natural", caption: "hormozi", sfx: ["whoosh", "boom"], music: "suspense", duckDb: -18 };
+
+// Biblioteca → settings da produção (o agente lê color_grade, caption_resolved, sfx_kinds e music_db).
+// SFX da Biblioteca mapeados para os tipos que o agente gera; "drop" vira impacto grave.
+const SFX_TO_AGENT: Record<SfxPreset["kind"], string[]> = { whoosh: ["whoosh"], boom: ["boom"], drop: ["impact"], riser: ["riser"], click: ["click"] };
+
+export function libraryToSettings(c: Partial<LibraryChoice>, captionStyle: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (c.color && c.color !== "natural" && COLORS.some((x) => x.id === c.color)) out["color_grade"] = c.color;
+  if (c.caption && captionStyle === "auto") out["caption_resolved"] = c.caption;
+  if (Array.isArray(c.sfx)) {
+    const kinds = [...new Set(c.sfx.flatMap((id) => SFX_TO_AGENT[SFX.find((s) => s.id === id)?.kind as SfxPreset["kind"]] ?? []))];
+    out["sfx_kinds"] = kinds; // lista vazia = sem efeitos automáticos (o kit da referência continua valendo)
+  }
+  if (typeof c.duckDb === "number" && Number.isFinite(c.duckDb)) out["music_db"] = Math.max(-30, Math.min(-10, Math.round(c.duckDb)));
+  return out;
+}

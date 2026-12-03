@@ -225,7 +225,7 @@ def kit_hits(kit: list[dict], durs: list[float], ref_s: float | None) -> list[tu
     return hits[:4]
 
 
-def sfx_track(scenes: list[dict], durs: list[float], cache: Path, out: Path, total: float, kit: list[dict] | None = None, ref_s: float | None = None) -> Path | None:
+def sfx_track(scenes: list[dict], durs: list[float], cache: Path, out: Path, total: float, kit: list[dict] | None = None, ref_s: float | None = None, allowed: list[str] | None = None) -> Path | None:
     """SFX pontual (estilo viral): impacto no gancho e no máximo mais 2 efeitos pedidos pelo roteiro, com 8 s de distância. Nada de whoosh em todo corte."""
     hits, t, last = [], 0.0, -99.0
     if kit:
@@ -235,6 +235,8 @@ def sfx_track(scenes: list[dict], durs: list[float], cache: Path, out: Path, tot
         k = sfx_kind(sc.get("sfx") or "")
         if i == 0:
             k = k or "impact"
+        if allowed is not None and k and k not in allowed:
+            k = next((a for a in ("impact", "boom") if a in allowed), None) if i == 0 else None  # Biblioteca: só os tipos marcados
         f = make_sfx(k, cache) if k and (i == 0 or (len(hits) < 3 and t - last >= 10)) else None
         if f:
             hits.append((max(0.0, t - (0.25 if k == "whoosh" else 0)), f))

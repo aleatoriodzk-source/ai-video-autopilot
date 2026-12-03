@@ -23,10 +23,18 @@ import requests
 import media
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.9"
+VERSION = "0.3.0"
 REVIEWABLE = {"topic", "script", "narration", "visuals", "scenes", "captions", "render"}
 STEPS = ["analyze", "topic", "script", "narration", "visuals", "scenes", "captions", "audio", "render", "validate"]
 
+
+
+def library_music_db(ps: dict, default: float) -> float:
+    """Volume da trilha escolhido na Biblioteca (settings.music_db, -30..-10 dB); sem escolha usa o padrão."""
+    v = ps.get("music_db")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(max(-30, min(-10, v)))
+    return default
 
 class Paused(Exception):
     """Usuário pausou/cancelou no painel."""
@@ -672,7 +680,10 @@ class Runner:
             if plan["profile_used"]:
                 sv = plan["sfx"]["value"]
                 kit, ref_s = (sv.get("kit"), sv.get("ref_s")) if sv["mode"] == "kit" else (None, None)
-            sfx = fx.sfx_track(ctx["scenes"], durs, cache / "sfx", ctx["work"] / "sfx.wav", sum(durs), kit, ref_s)
+            allowed = kps.get("sfx_kinds") if isinstance(kps.get("sfx_kinds"), list) else None
+            if allowed is not None and not kit:
+                self.log(job, f"efeitos da Biblioteca: {', '.join(allowed) or 'nenhum'}", step="render")
+            sfx = fx.sfx_track(ctx["scenes"], durs, cache / "sfx", ctx["work"] / "sfx.wav", sum(durs), kit, ref_s, allowed)
             if kps.get("kit_sfx"):
                 self.log(job, f"efeitos sonoros clonados da referência ({len(kps['kit_sfx'])} marcas)", step="render")
           except media.MediaError as err:
@@ -703,7 +714,10 @@ class Runner:
         if music:
             self.log(job, f"música: {Path(music).name}", step="render")
         e = ctx["settings"]["export"]
-        media.final_mix(ctx["work"] / "video.mp4", ctx["work"] / "voice.wav", "subs.ass" if (ctx["work"] / "subs.ass").exists() else None, tmp, ctx["work"], Path(music) if music else None, e["music_volume_db"], e["voice_target_lufs"], e["crf"], sfx, grade)
+        music_db = library_music_db(ctx["prod"].get("settings") or {}, e["music_volume_db"])
+        if music and music_db != e["music_volume_db"]:
+            self.log(job, f"volume da trilha da Biblioteca: {music_db} dB", step="render")
+        media.final_mix(ctx["work"] / "video.mp4", ctx["work"] / "voice.wav", "subs.ass" if (ctx["work"] / "subs.ass").exists() else None, tmp, ctx["work"], Path(music) if music else None, music_db, e["voice_target_lufs"], e["crf"], sfx, grade)
         final = out_dir / f"{safe} - {ctx['prod']['aspect'].replace(':', 'x')} - {time.strftime('%Y%m%d-%H%M')}.mp4"
         final.write_bytes(tmp.read_bytes())
         ctx["final"] = final

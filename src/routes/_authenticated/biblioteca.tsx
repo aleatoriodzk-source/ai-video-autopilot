@@ -6,7 +6,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { PageHeader } from "@/components/app/ui";
 import { cn } from "@/lib/utils";
 import { cloneCaption, type ClonedCaption } from "@/lib/lab.functions";
-import { CAPTIONS, COLORS, DEFAULT_CHOICE, type LibraryChoice } from "@/lib/library-presets";
+import { CAPTIONS, COLORS, DEFAULT_CHOICE, SFX, type LibraryChoice } from "@/lib/library-presets";
+import { pullLibrary, pushLibrary } from "@/lib/channels";
 
 export const Route = createFileRoute("/_authenticated/biblioteca")({
   head: () => ({
@@ -168,8 +169,14 @@ function Biblioteca() {
   const [c, setC] = useState<LibraryChoice>(DEFAULT_CHOICE);
   useEffect(() => {
     try { const v = localStorage.getItem(KEY); if (v) setC({ ...DEFAULT_CHOICE, ...JSON.parse(v) }); } catch { /* ignore */ }
+    void pullLibrary().then((lib) => { if (lib) setC({ ...DEFAULT_CHOICE, ...(lib as Partial<LibraryChoice>) }); });
   }, []);
   function save(next: LibraryChoice) { setC(next); localStorage.setItem(KEY, JSON.stringify(next)); }
+  async function savePack() {
+    if (await pushLibrary(c)) toast.success("Pacote salvo na sua conta: vale para os próximos vídeos");
+    else toast.error("Não consegui salvar na sua conta. Tente de novo.");
+  }
+  const toggleSfx = (id: string) => save({ ...c, sfx: c.sfx.includes(id) ? c.sfx.filter((x) => x !== id) : [...c.sfx, id] });
 
   const card = (active: boolean) => cn("rounded-lg border p-3 text-left transition", active ? "border-primary ring-2 ring-primary" : "border-border hover:border-primary/50");
 
@@ -209,11 +216,29 @@ function Biblioteca() {
 
       <ClonarLegenda active={c.caption} onPick={(id) => save({ ...c, caption: id })} />
 
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold">Efeitos sonoros automáticos</h2>
+        <p className="text-sm text-muted-foreground">Só os tipos marcados entram no vídeo, sempre poucos e discretos. Se a referência tiver efeitos próprios, eles continuam valendo.</p>
+        <div className="flex flex-wrap gap-2">
+          {SFX.map((p) => (
+            <button key={p.id} aria-pressed={c.sfx.includes(p.id)} className={cn("rounded-full border px-3 py-1.5 text-sm", c.sfx.includes(p.id) ? "border-primary bg-primary text-primary-foreground" : "border-border")} onClick={() => toggleSfx(p.id)}>{p.name}</button>
+          ))}
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold">Volume da trilha atrás da voz</h2>
+        <label className="flex items-center gap-3 text-sm">
+          <input type="range" min={-30} max={-10} step={1} value={c.duckDb} aria-label="Volume da trilha" onChange={(e) => save({ ...c, duckDb: Number(e.currentTarget.value) })} className="w-64" />
+          <span>{c.duckDb} dB {c.duckDb <= -24 ? "(bem baixinha)" : c.duckDb >= -14 ? "(alta)" : ""}</span>
+        </label>
+      </section>
+
       <MeusAudios folder="sfx" title="Meus efeitos sonoros" />
       <MeusAudios folder="musica" title="Minhas trilhas de fundo" />
       <MeusAudios folder="fontes" title="Minhas fontes de legenda (.ttf/.otf)" />
 
-      <button className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground" onClick={() => toast.success("Pacote salvo como padrão")}>Salvar pacote</button>
+      <button className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground" onClick={() => void savePack()}>Salvar pacote</button>
     </div>
   );
 }

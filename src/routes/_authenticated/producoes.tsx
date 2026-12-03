@@ -1,5 +1,6 @@
 import { Timeline } from "@/components/app/Timeline";
 import { pullChannels, pushChannels } from "@/lib/channels";
+import { libraryToSettings, type LibraryChoice } from "@/lib/library-presets";
 import { VoicePicker } from "@/components/app/VideoOptions";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -107,11 +108,10 @@ function Producoes() {
       if (e) { toast.error(e.message); return; }
       srcId = r.id; qc.invalidateQueries({ queryKey: ["refs"] });
     }
-    let lib: { color?: string; caption?: string } = {};
-    try { lib = JSON.parse(localStorage.getItem("biblioteca-escolha") || "{}"); const cl = JSON.parse(localStorage.getItem("canal-look") || "{}")[canal]; if (cl) lib = { color: cl.color ?? lib.color, caption: cl.caption ?? lib.caption }; } catch { /* sem escolha */ }
+    let lib: Partial<LibraryChoice> = {};
+    try { lib = JSON.parse(localStorage.getItem("biblioteca-escolha") || "{}"); const cl = JSON.parse(localStorage.getItem("canal-look") || "{}")[canal]; if (cl) lib = { ...lib, color: cl.color ?? lib.color, caption: cl.caption ?? lib.caption }; } catch { /* sem escolha */ }
     const settings = {
-      ...(lib.color && lib.color !== "natural" ? { color_grade: lib.color } : {}),
-      ...(lib.caption && captionStyle === "auto" ? { caption_resolved: lib.caption } : {}),
+      ...libraryToSettings(lib, captionStyle),
       target_seconds: Math.round(min * 60), style, voice, voice_rate: rate, music_mood: mood, caption_style: captionStyle, media_rule: mediaRule, sfx: sfxOn, base_captions: baseCaps,
       source_mode: sourceMode, ...(canal ? { channel: canal } : {}), ...(voiceId ? { voice_id: voiceId } : {}),
       ...(sourceMode === "reference" && srcId ? { scenes_reference_id: srcId } : {}),
