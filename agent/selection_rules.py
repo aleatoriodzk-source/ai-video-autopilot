@@ -210,6 +210,18 @@ def _has(text_norm: str, toks: set, term: str) -> bool:
     return (t in toks) if " " not in t else (t in text_norm)
 
 
+# Objetos, armas e lugares nunca viram nome de pessoa (contam só como palavra da cena).
+OBJECT_WORDS = {"stormbreaker", "mjolnir", "martelo", "escudo", "armadura", "espada", "manopla", "joia", "joias", "estudio", "estudios",
+                "predio", "fita", "fitas", "monitor", "disco", "discos", "fachada", "camarim", "cenario", "palco", "bancada", "emissora",
+                "camera", "microfone", "trofeu", "taca", "estadio", "arena", "carro", "mansao", "casa", "hospital", "tribunal", "igreja",
+                "museu", "teatro", "studio", "studios", "building", "tape", "stadium", "trophy", "hammer", "shield", "sword", "logo", "logotipo"}
+
+# Clubes comuns: em "Nome Sobrenome Clube" o clube é contexto, nunca sobrenome.
+CLUB_WORDS = {"schalke", "bayern", "dortmund", "barcelona", "madrid", "real", "juventus", "milan", "inter", "chelsea", "arsenal", "liverpool",
+              "united", "city", "psg", "flamengo", "corinthians", "palmeiras", "santos", "gremio", "internacional", "vasco", "fluminense",
+              "botafogo", "cruzeiro", "atletico", "benfica", "porto", "ajax", "napoli", "roma", "lazio", "tottenham", "everton", "wolfsburg",
+              "leipzig", "leverkusen", "monaco", "lyon", "marseille", "sevilla", "valencia", "boca", "river", "wycombe", "watford"}
+
 _SENT_START = {"ate", "quando", "mas", "depois", "antes", "entao", "agora", "hoje", "ainda", "nunca", "sempre", "porque", "como", "onde", "essa", "esse", "este", "esta", "isso", "aqui", "ali", "tudo", "nada", "muitos", "muitas", "poucos", "alguns", "cada", "outro", "outra", "mesmo", "apenas", "logo", "assim"}
 
 
@@ -221,13 +233,22 @@ def name_phrases(text: str) -> list[str]:
         words = [w for w in re.split(r"\s+", m.group(0).strip()) if w]
         cur = []
         for w in words + [None]:
-            if w is not None and w[0].isupper() and _norm(w) not in _NAME_STOP and _norm(w) not in _TEAM_WORDS and len(w) > 2:
+            if w is not None and w[0].isupper() and _norm(w) not in _NAME_STOP and _norm(w) not in _TEAM_WORDS and _norm(w) not in OBJECT_WORDS and len(w) > 2:
                 cur.append(w)
                 continue
             if cur and (len(cur) > 1 or _norm(cur[0]) not in _SENT_START):
                 out.append(" ".join(cur))
             cur = []
-    return list(dict.fromkeys(out))
+    # "Leon Goretzka Schalke" / "Betty Faria Pecado Capital": só nome+sobrenome é a pessoa; o resto (clube, novela) é contexto.
+    people, context = [], []
+    for ph in out:
+        ws = ph.split()
+        if len(ws) >= 4 or (len(ws) == 3 and _norm(ws[-1]) in CLUB_WORDS):
+            people.append(" ".join(ws[:2]))
+            context.append(" ".join(ws[2:]))
+        else:
+            people.append(ph)
+    return list(dict.fromkeys(people + context))
 
 
 def scene_context(sc: dict, q: str | None = None) -> dict:
@@ -237,7 +258,9 @@ def scene_context(sc: dict, q: str | None = None) -> dict:
     extra = " ".join(str(sc.get(k) or "") for k in ("caption", "visual_description"))
     full = f"{vq} {narr} {extra}"
     # Preserve compound names from the narration when a query was lowercased upstream.
-    names = name_phrases(vq) or name_phrases(narr)
+    names = name_phrases(vq)
+    if not names and not (_toks(vq) & OBJECT_WORDS):  # busca de objeto/lugar não herda o ator da fala
+        names = name_phrases(narr)
     fn = _norm(full)
     years = set(re.findall(r"\b(19[3-9]\d|20[0-4]\d)\b", full))
     for k, y in _SPELLED_YEARS.items():

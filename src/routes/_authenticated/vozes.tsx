@@ -22,7 +22,7 @@ export const Route = createFileRoute("/_authenticated/vozes")({
 
 const input = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
 
-type Voice = { id: string; name: string; status: string; sample_path: string | null; stats: { wpm?: number; pauses_count?: number; pause_avg_s?: number; isolation?: string; engine_available?: string | null }; error: string | null };
+type Voice = { id: string; name: string; status: string; sample_path: string | null; stats: { wpm?: number; pauses_count?: number; pause_avg_s?: number; isolation?: string; engine_available?: string | null; engine?: string; voicestudio_voice?: string }; error: string | null };
 
 function Vozes() {
   const qc = useQueryClient();
@@ -86,6 +86,14 @@ function Vozes() {
     if (data) setAudio((a) => ({ ...a, [v.id]: data.signedUrl }));
   }
 
+  async function saveStudio(v: Voice, name: string) {
+    const stats = { ...(v.stats ?? {}), voicestudio_voice: name.trim().slice(0, 80) };
+    const { error } = await supabase.from("voices").update({ stats }).eq("id", v.id);
+    if (error) { toast.error(error.message); return; }
+    toast.success(name.trim() ? `O agente vai narrar com "${name.trim()}" no VoiceStudio` : "Nome do VoiceStudio removido");
+    qc.invalidateQueries({ queryKey: ["voices-full"] });
+  }
+
   async function remove(id: string) {
     await supabase.from("voices").delete().eq("id", id);
     qc.invalidateQueries({ queryKey: ["voices-full"] });
@@ -96,8 +104,8 @@ function Vozes() {
       <PageHeader title="Banco de Vozes" subtitle="O agente baixa o vídeo, separa a voz da música e dos efeitos, mede o ritmo e as pausas e guarda uma amostra limpa. Depois é só escolher a voz na produção." />
       <VoiceStudio />
       <div className="panel mb-4 space-y-2 p-4 text-xs text-muted-foreground">
-        <p><b className="text-foreground">Para clonar de verdade no seu PC:</b> rode uma vez o <b>install_voice_clone.bat</b> (vem no ZIP do agente). Ele instala o separador de voz e o clonador. São alguns GB; com placa de vídeo NVIDIA fica bem mais rápido.</p>
-        <p>Sem isso instalado, o sistema avisa no registro e narra com a voz da Microsoft na mesma velocidade da voz original — ele não finge que clonou.</p>
+        <p><b className="text-foreground">Voz clonada grátis pelo VoiceStudio:</b> instale e abra o programa VoiceStudio no seu PC, crie a voz lá e digite abaixo, no cartão da voz, o mesmo nome que você usou no programa. Com o VoiceStudio aberto, o agente narra com ela. A aba Agente mostra se ele está "conectado".</p>
+        <p>Ordem que o agente tenta: VoiceStudio → ElevenLabs (se tiver chave) → clonador do PC (install_voice_clone.bat) → voz grátis da Microsoft. Se uma falhar, ele avisa no registro e segue — o vídeo nunca para e ele não finge que clonou.</p>
         <p>Use só vozes que você tem direito de usar (a sua, de quem autorizou, ou de conteúdo licenciado).</p>
       </div>
       <div className="panel mb-6 space-y-3 p-4">
@@ -130,6 +138,12 @@ function Vozes() {
                   <div className="text-xs text-muted-foreground">
                     Ritmo: {s.wpm ? `${s.wpm} palavras/min` : "não medido (vídeo sem legenda)"} · Pausas: {String(s.pauses_count ?? "?")} (média {String(s.pause_avg_s ?? "?")}s) · Isolamento: {String(s.isolation ?? "?")} · Clonador no PC: {s.engine_available ? String(s.engine_available) : "não instalado"}
                   </div>
+                )}
+                {v.status === "ready" && (
+                  <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); saveStudio(v, String(new FormData(e.currentTarget).get("vs") ?? "")); }}>
+                    <input name="vs" defaultValue={s.voicestudio_voice ?? ""} placeholder={`Nome no VoiceStudio (padrão: ${v.name})`} aria-label={`Nome da voz ${v.name} no VoiceStudio`} className={input} />
+                    <button type="submit" className="shrink-0 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent">Salvar</button>
+                  </form>
                 )}
                 {v.error && <p className="text-xs text-destructive">{v.error}</p>}
                 <div className="flex flex-wrap items-center gap-2">

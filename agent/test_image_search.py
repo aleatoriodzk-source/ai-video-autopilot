@@ -120,7 +120,7 @@ def test_original_403_uses_same_candidate_hd_preview(tmp_path, monkeypatch):
     assert result["download_source"] == "preview"
     assert result["dimensions"] == [960, 720]
     assert [v[0] for v in calls] == [candidate()["url"], candidate()["preview_url"]]
-    assert calls[0][1]["budget"] == 1.0
+    assert calls[0][1]["budget"] == 4.0  # sites de notícia levam 1,5–3 s
 
 
 def test_small_cdn_preview_cannot_masquerade_as_hd(tmp_path, monkeypatch):

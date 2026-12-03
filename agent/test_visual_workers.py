@@ -86,10 +86,10 @@ def test_scene_failure_isolated_without_false_success(tmp_path, monkeypatch, loc
         return original(url, out, **kw)
     monkeypatch.setattr(visuals, "_download", download)
     runner = Runner()
-    with pytest.raises(RuntimeError, match="Etapa 5 incompleta"):
-        visuals.pick_visuals(runner, {"id": "job"}, ctx)
-    assert len(runner.api.scenes) == 3
-    assert "s3" not in runner.api.scenes
+    # Busca esgotada numa cena não trava a produção: recebe mídia provisória da cena vizinha, marcada para revisão.
+    visuals.pick_visuals(runner, {"id": "job"}, ctx)
+    assert len(runner.api.scenes) == 4
+    assert sum(1 for a in runner.api.assets if (a.get("meta") or {}).get("needs_review")) == 1
 
 def test_compressed_documentary_photo_not_rejected_by_bytes(tmp_path):
     out = tmp_path / "archive.jpg"

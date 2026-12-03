@@ -37,18 +37,69 @@ def _query_lock(key):
     with _CACHE_LOCK:
         return _QUERY_LOCKS.setdefault(key, threading.Lock())
 
+CANCEL = threading.Event()  # cancelado/pausado no painel: workers e FFmpeg/yt-dlp param na hora
+_PROCS: set = set()
+_PROCS_LOCK = threading.Lock()
+
+
+class Cancelled(RuntimeError):
+    pass
+
+
+class NoMedia(RuntimeError):
+    """Busca esgotada sem mídia aprovada (não é falha de rede/painel)."""
+
+
+def _check_cancel():
+    if CANCEL.is_set():
+        raise Cancelled("produção cancelada/pausada no painel")
+
+
+def kill_children() -> None:
+    with _PROCS_LOCK:
+        procs = list(_PROCS)
+    for p in procs:
+        try:
+            p.kill()
+        except Exception:
+            pass
+
+
 def _run(args):
+    _check_cancel()
     with _FFMPEG_SLOTS:
+        _check_cancel()
         return media.run(args)
 
 def _subprocess(args, **kwargs):
-    kwargs.setdefault("timeout", 90)
+    """subprocess.run rastreado: um cancelamento mata o processo filho em vez de esperar ele terminar."""
+    timeout = kwargs.pop("timeout", 90)
+    capture = kwargs.pop("capture_output", False)
+    if capture:
+        kwargs.setdefault("stdout", subprocess.PIPE)
+        kwargs.setdefault("stderr", subprocess.PIPE)
+    _check_cancel()
     with _FFMPEG_SLOTS:
-        return subprocess.run(args, **kwargs)
+        _check_cancel()
+        p = subprocess.Popen(args, **kwargs)
+        with _PROCS_LOCK:
+            _PROCS.add(p)
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            raise
+        finally:
+            with _PROCS_LOCK:
+                _PROCS.discard(p)
+        _check_cancel()
+        return subprocess.CompletedProcess(args, p.returncode, out, err)
 
 VIDEO_FORMAT = "bv*[height>=720][height<=1080][ext=mp4]/bv*[height>=720][height<=1080]/b[height>=720][height<=1080]/bv*[height>=720]/b[height>=720]"
 
 def _ytdlp(args):
+    _check_cancel()
     from analyzer import _ytdlp as call
     return call(args, timeout=60 if "--flat-playlist" in args else 90)
 
@@ -589,13 +640,14 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
         candidate = plan(e)
         if candidate:
             plans.append(candidate)
-        if len(plans) == 1:
+        if len(plans) >= 5:  # até 5 vídeos diferentes antes de desistir do YouTube
             break
     # One candidate per scene; parallelism belongs to the outer scene pool, not nested batches.
     with ThreadPoolExecutor(max_workers=1) as ex:
         # Uma rodada só (3 candidatos): mais que isso aciona bloqueio do YouTube e trava a Etapa 5.
-        for i in range(0, min(len(plans), 3), 3):
-            res = list(ex.map(lambda t: fetch(*t), [(pl, i + j) for j, pl in enumerate(plans[i:i + 3])]))
+        # Um candidato por vez (sem rajada que bloqueia o YouTube); escuro/parado/erro → próximo vídeo.
+        for i in range(0, min(len(plans), 5)):
+            res = list(ex.map(lambda t: fetch(*t), [(pl, i + j) for j, pl in enumerate(plans[i:i + 1])]))
             good = []
             for pl, raw, err, off in res:
                 with _SELECTION_LOCK:
@@ -865,12 +917,47 @@ def _video_ok(path: Path) -> bool:
         return False
 
 
-def _img_ok(path: Path) -> bool:
+def _img_ok(path: Path, min_side: int = 480, max_side: int = 720) -> bool:
     try:
         from PIL import Image
         with Image.open(path) as im:
             im.load()
-            return min(im.size) >= 480 and max(im.size) >= 720
+            return min(im.size) >= min_side and max(im.size) >= max_side
+    except Exception:
+        return False
+
+
+def _upscale_preview(path: Path) -> bool:
+    """Miniatura nítida (lado menor >= 400px) é ampliada com Lanczos até 480×720 em vez de deixar a cena vazia."""
+    if not _img_ok(path, 400, 400):
+        return False
+    try:
+        from PIL import Image, ImageFilter
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            k = max(480 / min(im.size), 720 / max(im.size), 1.0)
+            im = im.resize((round(im.size[0] * k), round(im.size[1] * k)), Image.LANCZOS).filter(ImageFilter.UnsharpMask(1.2, 60, 2))
+            im.save(path, "JPEG", quality=93)
+        return _img_ok(path)
+    except Exception:
+        return False
+
+
+def _verticalize(path: Path, w: int, h: int) -> bool:
+    """Foto horizontal em cena vertical: foto inteira centralizada sobre fundo desfocado da própria foto (nunca apagada)."""
+    try:
+        from PIL import Image, ImageFilter
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            k = max(w / im.size[0], h / im.size[1])
+            bg = im.resize((round(im.size[0] * k), round(im.size[1] * k)), Image.LANCZOS)
+            l, t = (bg.size[0] - w) // 2, (bg.size[1] - h) // 2
+            bg = bg.crop((l, t, l + w, t + h)).filter(ImageFilter.GaussianBlur(28))
+            f = min(w / im.size[0], h * 0.62 / im.size[1])
+            fg = im.resize((round(im.size[0] * f), round(im.size[1] * f)), Image.LANCZOS)
+            bg.paste(fg, ((w - fg.size[0]) // 2, (h - fg.size[1]) // 2))
+            bg.save(path, "JPEG", quality=93)
+        return True
     except Exception:
         return False
 
@@ -891,6 +978,9 @@ def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
     if scene_frame(sc, prod) != "9:16":
         sources.reverse()
     vout = work / f"vid_{sc['idx']:03d}.mp4"
+    # Gancho segue a referência: se o canal usa vídeo, o gancho insiste em clipes antes de qualquer foto.
+    if sc.get("idx", 0) == 0 and not image_only and sources:
+        video_only = True
     if not video_only:
         sources = sources[:1]  # misto: 1 tentativa de vídeo, depois foto HD direto
     for name, fn in sources:
@@ -931,15 +1021,19 @@ def _img_dims(path: Path):
 
 def _download_image(c, path, runner, job, idx):
     """Direct original bytes, then the same result's preview. No article-page visit or upscale."""
-    urls = [(c["url"], "original", (1, 1), 1.0)]
+    # Sites de notícia/esporte levam 1,5–3 s: 4 s para a original, 3 s para a miniatura.
+    urls = [(c["url"], "original", (2, 4), 4.0)]
     preview = c.get("preview_url")
     if preview and preview != c["url"] and urlparse(preview).scheme == "https":
-        urls.append((preview, "preview", (1, 2), 2.0))
+        urls.append((preview, "preview", (2, 3), 3.0))
     for url, source, timeout, budget in urls:
         try:
             _download(url, path, timeout=timeout, budget=budget)
             if _img_ok(path):
                 return {"download_source": source, "download_url": url, "dimensions": list(_img_dims(path))}
+            if source == "preview" and _upscale_preview(path):
+                runner.log(job, f"cena {idx + 1}: miniatura nítida ampliada com qualidade (original indisponível)", "info", "visuals")
+                return {"download_source": "preview_upscaled", "download_url": url, "dimensions": list(_img_dims(path))}
             runner.log(job, f"cena {idx + 1}: {source} recusada — imagem inválida ou abaixo de 720×480", "warn", "visuals")
         except Exception as exc:
             runner.log(job, f"cena {idx + 1}: {source} indisponível ({type(exc).__name__}); tentando alternativa", "warn", "visuals")
@@ -997,7 +1091,7 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
         cls = aspect_class(*_img_dims(tmp))
         if vertical and cls == "16:9":
             # Horizontal só como exceção: nunca no hook; guarda como reserva e procura vertical/quadrada.
-            if landscape_backup is None and not hook:
+            if landscape_backup is None:
                 landscape_backup = (tmp.replace(work / f"img_{sc['idx']:03d}_land.jpg"), c, qq, r)
             else:
                 tmp.unlink(missing_ok=True)
@@ -1014,18 +1108,22 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
             allowed = counter[0] < landscape_budget(total)
             if allowed:
                 counter[0] += 1
-        if allowed or not strict:
-            path, c, qq, r = landscape_backup
-            path.replace(out)
+        path, c, qq, r = landscape_backup
+        path.replace(out)
+        if allowed and not hook:
             runner.log(job, f"cena {sc['idx'] + 1}: exceção 16:9 usada (sem alternativa vertical para '{qq}'), relevância {r['reason']}", "warn", "visuals")
             return _register_img(runner, prod, out, c, q, r)
-        landscape_backup[0].unlink(missing_ok=True)
+        # Acima do limite de horizontais (ou no gancho): vira vertical com fundo desfocado — foto boa nunca é apagada.
+        if _verticalize(out, w, h):
+            runner.log(job, f"cena {sc['idx'] + 1}: foto 16:9 adaptada para vertical (fundo desfocado), relevância {r['reason']}", "info", "visuals")
+            return _register_img(runner, prod, out, c, q, {**r, "adapted": "blur_vertical"})
+        out.unlink(missing_ok=True)
     runner.log(job, f"cena {sc['idx'] + 1}: nenhuma foto relevante ({cat or 'sem categoria'}) após {len(queries)} buscas ligadas à cena; sem aprovação por falta de opção", "warn", "visuals")
     return None
 
 
 def _register_img(runner, prod, out, c, q, rel=None):
-    meta = {"selection": {k: rel[k] for k in ("reason", "score", "match", "download_source", "download_url", "dimensions") if k in rel}} if rel else {}
+    meta = {"selection": {k: rel[k] for k in ("reason", "score", "match", "download_source", "download_url", "dimensions", "adapted") if k in rel}} if rel else {}
     aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "source_url": c["page"],
                           "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c.get("text") or "web")[:200], "local_path": str(out), "description": q, "meta": meta})["id"]
     return {"id": aid, "key": c["id"]}
@@ -1482,16 +1580,19 @@ def pick_visuals(runner, job, ctx) -> None:
             chosen = {"id": aid, "key": f"reuse:{sc['idx']}"}
             runner.log(job, f"cena {sc['idx'] + 1}: reaproveitada foto anterior com novo movimento (sem fundo neutro)", "warn", "visuals")
         if not chosen:
-            raise RuntimeError(f"cena {sc['idx'] + 1}: nenhuma mídia adequada; tente novamente ou escolha uma mídia")
+            raise NoMedia(f"cena {sc['idx'] + 1}: nenhuma mídia adequada; tente novamente ou escolha uma mídia")
         with state_lock:
             recent.append(chosen.get("key") or chosen["id"])
         return chosen
 
+    finals = {}
+
     def run_scene(sc):
+        _check_cancel()
         cp = checkpoints[sc["id"]]
         recovered = cp.recover(ctx["assets"])
         if recovered:
-            cp.finish(runner, job, recovered)
+            finals[sc["idx"]] = cp.finish(runner, job, recovered)
             return
         # Only unfinished staging is disposable; published scene files are never deleted here.
         for name in (f"vid_{sc['idx']:03d}.mp4", f"img_{sc['idx']:03d}.jpg"):
@@ -1505,26 +1606,70 @@ def pick_visuals(runner, job, ctx) -> None:
             path = cp.stage / f"img_{sc['idx']:03d}.jpg"
         cp.capture(path, asset_id=chosen["id"])
         final = cp.finish(runner, job, path)
+        finals[sc["idx"]] = final
         if final.suffix != ".mp4":
             with state_lock:
                 recent_imgs.append((str(final), _clean_q(_anchor(sc), topic)))
         _live_thumb(runner, work / f"img_{sc['idx']:03d}.jpg", chosen["id"], prod["id"], sc["idx"])
 
     failures = []
+    CANCEL.clear()
     runner.update(job, wait_reason=f"Mídia: {reused}/{total} concluídas; {reused} reaproveitadas; até {workers} workers reais")
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="visual") as pool:
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="visual")
+    try:
         futures = {pool.submit(run_scene, sc): sc for sc in pending}
         for future in as_completed(futures):
             sc = futures[future]
             try:
                 future.result()
+            except Cancelled:
+                continue
             except Exception as exc:
-                failures.append((sc["idx"], str(exc)))
+                failures.append((sc["idx"], str(exc), isinstance(exc, NoMedia)))
                 checkpoints[sc["id"]].fail(exc)
                 runner.log(job, f"cena {sc['idx'] + 1}: falha isolada — {exc}", "error", "visuals")
             else:
                 completed[0] += 1
             with progress_lock:
                 runner.update(job, wait_reason=f"Mídia: {completed[0]}/{total} concluídas; {reused} reaproveitadas; {len(failures)} falhas; até {workers} workers")
+    except BaseException:
+        # Cancelado/pausado: para os workers e mata FFmpeg/yt-dlp em andamento, sem esperar terminar.
+        CANCEL.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+        kill_children()
+        raise
+    pool.shutdown(wait=True)
+    # Falha de rede/painel: a produção volta e refaz só essas cenas. Busca esgotada: segue com mídia provisória marcada.
+    hard = [(i, e) for i, e, nomedia in failures if not nomedia]
+    if hard:
+        raise RuntimeError("Etapa 5 incompleta: " + "; ".join(f"cena {i + 1}: {err}" for i, err in sorted(hard)))
     if failures:
-        raise RuntimeError("Etapa 5 incompleta: " + "; ".join(f"cena {i + 1}: {err}" for i, err in sorted(failures)))
+        for sc in ctx["scenes"]:
+            name = checkpoints[sc["id"]].record.get("file")
+            path = checkpoints[sc["id"]].work / name if name else None
+            if sc["idx"] not in finals and sc.get("status") == "visual_ok" and path and path.is_file():
+                finals[sc["idx"]] = path
+        fill_failed_scenes(runner, job, prod, ctx, checkpoints, finals, [(i, e) for i, e, _ in failures])
+
+
+def fill_failed_scenes(runner, job, prod, ctx, checkpoints, finals, failures):
+    """Etapa 5 nunca trava a produção inteira: cena sem mídia aprovada recebe a mídia aprovada mais próxima (outro trecho),
+    marcada para revisão no editor. Só para de verdade se nenhuma cena tiver mídia."""
+    import shutil
+    if not finals:
+        raise RuntimeError("Etapa 5 sem nenhuma mídia aprovada: " + "; ".join(f"cena {i + 1}: {err}" for i, err in sorted(failures)))
+    by_idx = {sc["idx"]: sc for sc in ctx["scenes"]}
+    for idx, err in sorted(failures):
+        sc = by_idx[idx]
+        cp = checkpoints[sc["id"]]
+        near = min(finals, key=lambda k: (abs(k - idx), k))
+        src = Path(finals[near])
+        dst = cp.stage / (f"vid_{idx:03d}.mp4" if src.suffix == ".mp4" else f"img_{idx:03d}.jpg")
+        shutil.copyfile(src, dst)
+        aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video" if src.suffix == ".mp4" else "image",
+                              "source": "web", "local_path": str(cp.work / dst.name), "description": f"provisória (cena {near + 1}) — revisar",
+                              "meta": {"needs_review": True, "reason": str(err)[:300], "borrowed_from_scene": near + 1}})["id"]
+        cp.begin()
+        cp.capture(dst, asset_id=aid)
+        cp.finish(runner, job, dst)
+        runner.log(job, f"cena {idx + 1}: sem mídia aprovada — usada provisoriamente a da cena {near + 1}; marcada para você revisar no editor", "warn", "visuals")

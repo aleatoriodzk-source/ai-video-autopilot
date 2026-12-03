@@ -53,7 +53,7 @@ export function VoiceStudio() {
   const sel = "rounded-md border border-input bg-background px-3 py-2 text-sm";
   return (
     <section className="space-y-3 rounded-lg border border-border p-4">
-      <div><h2 className="font-semibold">VoiceStudio</h2><p className="text-sm text-muted-foreground">Vozes neurais grátis. Escolha a persona, ouça a prévia e salve no canal {canal ? <b>{canal}</b> : "atual"}. O robô usa essa voz em todas as produções do canal.</p></div>
+      <div><h2 className="font-semibold">Vozes prontas grátis (Microsoft)</h2><p className="text-sm text-muted-foreground">Vozes neurais grátis. Escolha a persona, ouça a prévia e salve no canal {canal ? <b>{canal}</b> : "atual"}. O robô usa essa voz em todas as produções do canal.</p></div>
       <div className="flex flex-wrap gap-2">
         {PERSONAS.map((x) => <button key={x.id} onClick={() => choose(x.id)} className={`rounded-full border px-3 py-1 text-sm ${persona === x.id ? "border-primary bg-primary text-primary-foreground" : "border-border hover:bg-accent"}`}>{x.label}</button>)}
       </div>
