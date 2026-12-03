@@ -20,7 +20,7 @@
 - Visual selection runs bounded scene workers with scene-owned files and a shared FFmpeg semaphore; collect failures before advancing so an incomplete scene cannot masquerade as success.
 - Automatic/manual/reference Stage 5 selections use per-scene atomic local journals and staging, fingerprinted inputs and media hashes; publish valid replacements before removing obsolete media, resume unfinished registration without repeating downloads, and journal trims so resume cannot cut a clip twice.
 - Agent HTTP sessions are thread-local; scene workers never share a requests.Session.
-- Script refinement is optional and limited to one repair, retaining the first completed script on failure; rate-limited key pools fall through instead of repeating exhausted keys.
+- Script refinement: max one repair, keep the first script on failure; exhausted rate-limited keys are skipped.
 
 - Etapa 5 selection rules (relevance/homonyms, progressive queries, 9:16 frame budget, caption contrast) live in agent/selection_rules.py; checkpoints also adopt scenes published as visual_ok with a valid local file — avoids re-downloading finished scenes after signature changes.
 - Stage 5 web photos must pass selection_rules.relevance (commercial/watermark gates, full identity or surname, historical conflict check) before download; full identities bypass only profession guesses, never commerce or historical gates. Candidates from scene_queries are compared (exact > generic > score) and reasons are stored in assets.meta.selection — downloading HD is not proof of relevance. Queries never borrow words from the video title or drop the surname.
