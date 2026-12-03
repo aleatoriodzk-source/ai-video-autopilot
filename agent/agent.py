@@ -23,7 +23,7 @@ import requests
 import media
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 REVIEWABLE = {"topic", "script", "narration", "visuals", "scenes", "captions", "render"}
 STEPS = ["analyze", "topic", "script", "narration", "visuals", "scenes", "captions", "audio", "render", "validate"]
 
@@ -254,6 +254,14 @@ class Runner:
         ctx = {"settings": settings, "prod": prod, "scenes": scenes, "w": w, "h": h, "work": work, "assets": bundle.get("assets") or [],
                "source_reference": bundle.get("source_reference") or bundle.get("reference"), "voice": bundle.get("voice"), "elevenlabs_key": bundle.get("elevenlabs_key"),
                "style_link": bundle.get("style_link")}
+        try:
+            import production_plan as pp
+            ctx["production_plan"], plan_lines = pp.load(bundle)
+            for line in plan_lines:
+                self.log(job, line, step="plan")
+        except Exception as err:  # plano nunca derruba a produção
+            ctx["production_plan"] = None
+            self.log(job, f"plano de produção ignorado: {err}", level="warn", step="plan")
         self.last_ctx = ctx  # inspeção/testes
         try:
             from style_apply import load_report

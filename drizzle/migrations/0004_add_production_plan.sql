@@ -1,0 +1,2 @@
+ALTER TABLE public.productions ADD COLUMN IF NOT EXISTS production_plan jsonb;
+COMMENT ON COLUMN public.productions.production_plan IS 'Contrato production_plan v2 (Creative Director). NULL = produção antiga; o plano é derivado das cenas (v1) na leitura.';

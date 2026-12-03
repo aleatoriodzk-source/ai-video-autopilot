@@ -249,6 +249,13 @@ async function bundle(db: any, job: { production_id: string | null; reference_id
         }
       }
     } else if (p) out.style_link = { reason: p.style_id ? "already_linked" : "no_reference", style_id: p.style_id ?? null, persisted: false };
+    // Contrato production_plan v2: salvo → validado; ausente/antigo → derivado das cenas (nada é gravado).
+    if (p) {
+      const { readPlan } = await import("@/lib/production-plan");
+      const r = readPlan(p, scenes ?? [], p.style_profiles?.profile ?? null);
+      out.production_plan = r.plan;
+      out.production_plan_meta = { origin: r.origin, issues: r.issues };
+    }
     out.production = p;
     out.scenes = scenes;
     out.assets = assets;
