@@ -36,3 +36,5 @@
 - The plan drives the render only for a scene's `user_set` fields (crop/motion/transition_in via savePlanFraming → agent/plan_render.py); others keep the DNA path — old productions unchanged.
 - final_mix loudnorms the whole mix; step_validate measures fps/LUFS on the final MP4 (LUFS drift = warning).
 - Library picks reach productions.settings only via libraryToSettings and live in user_settings.data.biblioteca; sfx_kinds apply only without a reference SFX kit — reference DNA wins.
+- Block B: principles in knowledge_principles (user_id NULL = curated) via src/lib/knowledge.ts; channel scope = same owner+reference, feedback only adds `candidate` rows until reviewPrinciple — isolation + human-validated learning.
+- runScript stores script.writer and a fresh plan with optional scene.direction (agent ignores it) — Block A render unchanged.

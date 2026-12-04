@@ -125,11 +125,16 @@ export const scriptSchema = obj({
       pacing: enm("lento", "normal", "rapido"),
       motion: enm("zoom_in", "zoom_out", "pan_left", "pan_right", "static"),
       transition: enm("cut", "fade", "slideleft", "slideright", "zoomin", "circleopen"),
+      beat: enm("hook", "curiosity_loop", "build", "tension", "reveal", "payoff", "cta"),
+      energy: num,
+      action: str,
+      sound_direction: str,
     }),
   ),
   cta: str,
   references: arr(obj({ claim: str, how_to_verify: str })),
   notes: str,
+  principles_applied: arr(str),
 });
 
 export type StyleProfile = {
@@ -147,10 +152,14 @@ export type StyleProfile = {
 export type ScriptOut = {
   title: string;
   hook: string;
-  scenes: { narration: string; caption: string; visual_description: string; visual_query: string; pause_after_ms: number; sfx: string; pacing: string; motion: string; transition: string }[];
+  scenes: { narration: string; caption: string; visual_description: string; visual_query: string; pause_after_ms: number; sfx: string; pacing: string; motion: string; transition: string;
+    beat?: string; energy?: number; action?: string; sound_direction?: string }[];
   cta: string;
   references: { claim: string; how_to_verify: string }[];
   notes: string;
+  principles_applied?: string[];
+  /** Gravado pelo servidor (Bloco B): métricas do Roteirista e conhecimento usado. */
+  writer?: { wps: number; target_s: number; estimated_s: number; per_scene_s: number[]; structure_issues: string[]; principles_offered: string[]; principles_applied: string[]; niche: string | null; format: "short" | "long" };
 };
 
 export const postKitSchema = obj({

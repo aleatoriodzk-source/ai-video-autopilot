@@ -205,6 +205,61 @@ export type Database = {
           },
         ]
       }
+      creative_feedback: {
+        Row: {
+          created_at: string
+          id: string
+          note: string | null
+          principle_ids: string[]
+          production_id: string | null
+          reference_id: string | null
+          scene_idx: number | null
+          target: string
+          user_id: string
+          verdict: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          note?: string | null
+          principle_ids?: string[]
+          production_id?: string | null
+          reference_id?: string | null
+          scene_idx?: number | null
+          target: string
+          user_id?: string
+          verdict: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          note?: string | null
+          principle_ids?: string[]
+          production_id?: string | null
+          reference_id?: string | null
+          scene_idx?: number | null
+          target?: string
+          user_id?: string
+          verdict?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "creative_feedback_production_id_fkey"
+            columns: ["production_id"]
+            isOneToOne: false
+            referencedRelation: "productions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "creative_feedback_reference_id_fkey"
+            columns: ["reference_id"]
+            isOneToOne: false
+            referencedRelation: "reference_sources"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       jobs: {
         Row: {
           analysis_id: string | null
@@ -287,6 +342,81 @@ export type Database = {
           },
           {
             foreignKeyName: "jobs_reference_id_fkey"
+            columns: ["reference_id"]
+            isOneToOne: false
+            referencedRelation: "reference_sources"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      knowledge_principles: {
+        Row: {
+          confidence: string
+          created_at: string
+          evidence: string | null
+          format: string
+          id: string
+          niche: string | null
+          origin_feedback_id: string | null
+          pillar: string
+          platform: string | null
+          rationale: string | null
+          reference_id: string | null
+          rule: string
+          scope: string
+          source: string
+          source_url: string | null
+          status: string
+          updated_at: string
+          user_id: string | null
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          confidence?: string
+          created_at?: string
+          evidence?: string | null
+          format?: string
+          id?: string
+          niche?: string | null
+          origin_feedback_id?: string | null
+          pillar: string
+          platform?: string | null
+          rationale?: string | null
+          reference_id?: string | null
+          rule: string
+          scope?: string
+          source: string
+          source_url?: string | null
+          status?: string
+          updated_at?: string
+          user_id?: string | null
+          version?: number
+        }
+        Update: {
+          confidence?: string
+          created_at?: string
+          evidence?: string | null
+          format?: string
+          id?: string
+          niche?: string | null
+          origin_feedback_id?: string | null
+          pillar?: string
+          platform?: string | null
+          rationale?: string | null
+          reference_id?: string | null
+          rule?: string
+          scope?: string
+          source?: string
+          source_url?: string | null
+          status?: string
+          updated_at?: string
+          user_id?: string | null
+          version?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "knowledge_principles_reference_id_fkey"
             columns: ["reference_id"]
             isOneToOne: false
             referencedRelation: "reference_sources"

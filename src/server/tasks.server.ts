@@ -7,6 +7,9 @@ import { WORDS_PER_SECOND, countWords, effectiveTargetSeconds, isShortAspect } f
 import { mergeSettings, type AppSettings } from "@/lib/settings";
 import { pickStructured, profileToSave } from "@/lib/style-link";
 import { refineScriptOnce } from "./script-refinement.server";
+import { nicheOf, principlesPrompt, retrievePrinciples, type Principle } from "@/lib/knowledge";
+import { checkStructure, estimateSpeech } from "@/lib/screenwriter";
+import { buildPlan, ProductionPlan as PlanSchema, type SceneDirective } from "@/lib/production-plan";
 
 type DB = SupabaseClient<Database>;
 
@@ -247,6 +250,12 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
   const imageOnly = !videoOnly && (ps["media_rule"] === "image_only" || ps["media_rule"] === "images_only" || (ps["media_rule"] !== "mixed" && (rep.media_rule === "image_only" || rep.media_rule === "images_only" || /ken ?burns|fotos? de arquivo|imagens? de arquivo|(somente|apenas|só|maioria|majoritariamente) (de )?(fotos|imagens)|imagens est[áa]ticas|fotos est[áa]ticas|recortes de jornal/.test(dnaText))));
   const { data: refRow } = p.reference_id ? await db.from("reference_sources").select("platform,urls").eq("id", p.reference_id).maybeSingle() : { data: null };
   const refPlatform = refRow ? (refRow.platform === "tiktok" || /tiktok/.test(refRow.urls?.[0] ?? "") ? "tiktok" : refRow.platform === "youtube" || /youtu/.test(refRow.urls?.[0] ?? "") ? "youtube" : "other") : null;
+  // Bloco B: conhecimento audiovisual recuperado por formato/nicho/canal (isolado por dono e referência).
+  const niche = nicheOf(`${topic} ${JSON.stringify(dnaOf(report) ?? "").slice(0, 2000)}`);
+  const { data: kRows } = await db.from("knowledge_principles").select("id,user_id,scope,platform,niche,format,pillar,rule,source,confidence,version,status,reference_id").eq("status", "approved");
+  const principles = retrievePrinciples((kRows ?? []) as Principle[], { userId, referenceId: p.reference_id ?? null, format: short ? "short" : "long", niche, platform: short ? "shorts" : "youtube_long" });
+  const knowledgeText = principlesPrompt(principles) +
+    "\nDIREÇÃO POR CENA (obrigatório): beat = função narrativa da cena (hook, curiosity_loop, build, tension, reveal, payoff, cta) seguindo a estrutura da referência; energy = 1 a 5; action = a ação concreta que o sujeito real faz na imagem; sound_direction = som da cena dentro do padrão sonoro da referência (ex.: 'só música sob a fala', 'impacto curto na revelação').";
   let { data, usage } = await ai<ScriptOut>({
     system:
       "Escreva sempre em português do Brasil. Não invente números nem datas. Nunca cite desenhos/animações/jogos nos visual_query: só filmes e séries live action." +
@@ -291,7 +300,7 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
       "\nORDEM DA visual_query (obrigatório): [PERSONAGEM/PESSOA] + [AÇÃO/TRAJE/OBJETO] + [OBRA/EVENTO], sem anos. Ex.: 'Spider-Man battle Endgame', 'Peter Parker homemade suit Civil War'. Nunca comece pelo nome do filme ou de outro personagem." +
       (measured ? `\nRITMO MEDIDO NA REFERÊNCIA: um corte a cada ${measured}s. Cenas curtas, uma ideia por cena, sem pausas longas (pause_after_ms entre 0 e 150).` : "") +
       (dnaOf(report) ? `\nDNA DO FORMATO DE REFERÊNCIA (siga o gancho, a estrutura com as porcentagens, o jeito de narrar, a retenção e o CTA — com conteúdo 100% novo, sem copiar falas): ${JSON.stringify(dnaOf(report)).slice(0, 8000)}` : "") +
-      `\nPerfil de estilo: ${JSON.stringify(style ?? "não definido")}` +
+      `\nPerfil de estilo: ${JSON.stringify(style ?? "não definido")}` + knowledgeText +
       `\nResumo do canal: ${JSON.stringify(report ?? "não disponível").slice(0, 12000)}`,
     schemaName: "script",
     schema: scriptSchema,
@@ -351,7 +360,21 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
     if (R["color_grade"] && !ps["color_grade"]) inherit["color_grade"] = R["color_grade"];
     if (R["music_mood"] && (!ps["music_mood"] || ps["music_mood"] === "auto")) inherit["music_mood"] = R["music_mood"];
   }
+  // Roteirista: duração estimada pela cadência medida e checagem da estrutura narrativa.
+  const speech = estimateSpeech(data.scenes, wps);
+  const offered = new Set(principles.map((x) => x.id));
+  data.writer = { wps, target_s: target, estimated_s: speech.total_s, per_scene_s: speech.per_scene_s, structure_issues: checkStructure(data.scenes.map((x) => x.beat), short ? "short" : "long"),
+    principles_offered: [...offered], principles_applied: (data.principles_applied ?? []).filter((id) => offered.has(id)), niche, format: short ? "short" : "long" };
   await db.from("productions").update({ script: data as never, topic, settings: { ...ps, ...inherit, video_only: videoOnly, image_only: imageOnly, ...(refPlatform ? { ref_platform: refPlatform } : {}), ...(imageOnly && !inherit["kit_motion"] && !ps["kit_motion"] ? { kit_motion: "zoom_in" } : {}), ...(measured || ps["style"] === "tiktok" ? { cut_seconds: Math.min(6, Math.max(0.8, measured ?? 2.2)) } : {}), ...(rep.voice_rate_percent != null && !ps["voice_rate"] ? { voice_rate: `${Math.round(Math.max(-20, Math.min(30, rep.voice_rate_percent))) >= 0 ? "+" : ""}${Math.round(Math.max(-20, Math.min(30, rep.voice_rate_percent)))}%` } : {}), caption_resolved: inherit["caption_style"] ? "clone" : /^(capcut-|dossie$|minimal$)/.test(String(ps["caption_resolved"] ?? "")) ? ps["caption_resolved"] : ps["caption_style"] && ps["caption_style"] !== "auto" ? ps["caption_style"] : rep.caption_color ? rep.caption_color : /verde|green|neon/.test(dnaText) ? "neon" : /vermelh|\bred\b/.test(dnaText) ? "red" : /amarel|yellow/.test(dnaText) ? "hormozi" : "hormozi" } as never }).eq("id", productionId);
+  // Diretor Criativo: roteiro novo → plano v2 com direção por cena (roteiro substituído = plano novo, sem herdar posições antigas).
+  const { data: fresh } = await db.from("productions").select("id,aspect,style_id,reference_id,settings,style_profiles(profile)").eq("id", productionId).maybeSingle();
+  const { data: scRows } = await db.from("scenes").select("idx,narration,caption,duration_s,audio_duration_s,motion,transition,sfx,asset_id,status").eq("production_id", productionId).order("idx");
+  if (fresh && scRows) {
+    const applied = data.writer.principles_applied;
+    const directives: SceneDirective[] = data.scenes.map((sc, k) => ({ beat: sc.beat, energy: sc.energy, action: sc.action, sound: sc.sound_direction, visual: sc.visual_description, pacing: sc.pacing, planned_s: speech.per_scene_s[k] || null, principles: applied }));
+    const plan = PlanSchema.safeParse(buildPlan(fresh as never, scRows as never, (fresh as { style_profiles?: { profile?: unknown } | null }).style_profiles?.profile ?? null, null, "creative_director", directives));
+    if (plan.success) await db.from("productions").update({ production_plan: plan.data as never }).eq("id", productionId);
+  }
   return data;
 }
 

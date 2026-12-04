@@ -36,6 +36,13 @@
       "when": 1796298719783,
       "tag": "0004_add_production_plan",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796397257166,
+      "tag": "0005_knowledge_base_block_b",
+      "breakpoints": true
     }
   ]
 }

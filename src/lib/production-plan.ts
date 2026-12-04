@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { readStyleProfile, type StructuredStyleProfile, type Trait } from "./style-profile";
+import { intentOfBeat } from "./screenwriter";
 
 export const PLAN_VERSION = 2 as const;
 
@@ -47,6 +48,22 @@ export const PlanScene = z.object({
   needs_review: z.boolean(),
   /** Campos ajustados pelo usuário no editor; só eles mandam no render (Bloco 4). Ausente = nada ajustado. */
   user_set: z.array(z.enum(["crop", "motion", "transition_in"])).optional(),
+  /** Direção criativa da cena (Bloco B). Opcional: planos antigos seguem válidos; o render atual não depende dela. */
+  direction: z.object({
+    beat: z.string(),
+    energy: z.number().int().min(1).max(5),
+    visual: z.string(),
+    action: z.string(),
+    media_want: z.enum(["video", "image", "any"]),
+    planned_s: z.number().positive().nullable(),
+    framing: z.string(),
+    motion: z.string(),
+    sound: z.string(),
+    caption_need: z.string().nullable(),
+    transition: z.string(),
+    fx: z.string().nullable(),
+    principles: z.array(z.string()),
+  }).optional(),
 });
 export type PlanScene = z.infer<typeof PlanScene>;
 
@@ -79,6 +96,8 @@ export type ProductionPlan = z.infer<typeof ProductionPlan>;
 
 type Row = Record<string, unknown>;
 export type ProductionRow = { id: string; aspect?: string | null; style_id?: string | null; reference_id?: string | null; settings?: unknown; production_plan?: unknown };
+/** Saída do Roteirista por cena (idx = posição), usada só pelo Diretor Criativo. */
+export type SceneDirective = { beat?: string | undefined; energy?: number | undefined; action?: string | undefined; sound?: string | undefined; visual?: string | undefined; pacing?: string | undefined; planned_s?: number | null | undefined; principles?: string[] | undefined };
 export type SceneRow = { idx: number; narration?: string | null; caption?: string | null; duration_s?: number | string | null; audio_duration_s?: number | string | null;
   motion?: string | null; transition?: string | null; sfx?: string | null; asset_id?: string | null; status?: string | null };
 
@@ -122,20 +141,35 @@ export function directionFrom(profile: StructuredStyleProfile | null, settings: 
   };
 }
 
-function sceneFrom(sc: SceneRow, i: number, total: number, dir: ProductionPlan["direction"], prev?: PlanScene): PlanScene {
+function directionOf(d: SceneDirective, intent: PlanScene["intent"], want: PlanScene["media"]["want"], motion: string, transition: string, dir: ProductionPlan["direction"], caption: string | null): NonNullable<PlanScene["direction"]> {
+  const energy = Math.min(5, Math.max(1, Math.round(d.energy ?? (intent === "hook" ? 5 : intent === "payoff" ? 4 : 3))));
+  return {
+    beat: d.beat ?? intent, energy, visual: d.visual ?? "", action: d.action ?? "", media_want: want,
+    planned_s: d.planned_s ?? null,
+    framing: energy >= 4 ? "close no sujeito" : "plano médio no sujeito",
+    motion, transition,
+    sound: d.sound || (dir.sfx_policy.value === "off" ? "sem efeitos" : intent === "payoff" || d.beat === "reveal" ? "impacto sutil na revelação" : "música sob a fala"),
+    caption_need: caption, fx: null, principles: d.principles ?? [],
+  };
+}
+
+function sceneFrom(sc: SceneRow, i: number, total: number, dir: ProductionPlan["direction"], prev?: PlanScene, d?: SceneDirective): PlanScene {
   // escolha manual nunca é sobrescrita por rotina automática
   if (prev?.media.manual_lock) return { ...prev, idx: sc.idx, narration: sc.narration ?? prev.narration };
-  const intent = intentFor(i, total);
+  const intent = d ? intentOfBeat(d.beat, intentFor(i, total)) : prev?.direction ? prev.intent : intentFor(i, total);
   const want = intent === "hook" ? (dir.hook_media.value === "video" ? "video" : "any") : dir.media_rule.value === "image_only" ? "image" : "any";
   const trans = dir.transitions.value;
   const us = new Set(prev?.user_set ?? []);
+  const motion = us.has("motion") && prev ? prev.motion : sc.motion || dir.motion_default.value;
+  const transition_in = us.has("transition_in") && prev ? prev.transition_in : i === 0 ? "cut" : sc.transition || trans[i % trans.length] || "cut";
+  const direction = d ? directionOf(d, intent, want, motion, transition_in, dir, sc.caption ?? null) : prev?.direction;
   return {
+    ...(direction ? { direction } : {}),
     ...(prev?.user_set?.length ? { user_set: prev.user_set } : {}),
     idx: sc.idx, intent, narration: sc.narration ?? "",
     duration_s: num(sc.duration_s) ?? num(sc.audio_duration_s),
     media: { want, active: { asset_id: sc.asset_id ?? null, branch: prev?.media.active.branch ?? null }, options: prev?.media.options ?? [], manual_lock: false },
-    motion: us.has("motion") && prev ? prev.motion : sc.motion || dir.motion_default.value,
-    transition_in: us.has("transition_in") && prev ? prev.transition_in : i === 0 ? "cut" : sc.transition || trans[i % trans.length] || "cut",
+    motion, transition_in,
     crop: prev?.crop ?? { mode: "auto", x: 0.5, y: 0.5, zoom: 1 },
     caption: { text: sc.caption ?? null, style: dir.caption_style.value },
     sfx: dir.sfx_policy.value === "off" ? null : sc.sfx ?? null,
@@ -144,7 +178,7 @@ function sceneFrom(sc: SceneRow, i: number, total: number, dir: ProductionPlan["
 }
 
 /** Creative Director determinístico: roteiro/cenas + DNA → plano v2. Preserva cenas travadas do plano anterior. */
-export function buildPlan(prod: ProductionRow, scenes: SceneRow[], styleProfileRaw: unknown, prev?: ProductionPlan | null, by: ProductionPlan["generated_by"] = "creative_director"): ProductionPlan {
+export function buildPlan(prod: ProductionRow, scenes: SceneRow[], styleProfileRaw: unknown, prev?: ProductionPlan | null, by: ProductionPlan["generated_by"] = "creative_director", directives?: SceneDirective[]): ProductionPlan {
   const settings = isObj(prod.settings) ? prod.settings : {};
   const hasProfile = isObj(styleProfileRaw) && Object.keys(styleProfileRaw).length > 0;
   const profile = hasProfile ? readStyleProfile(styleProfileRaw) : null;
@@ -161,7 +195,7 @@ export function buildPlan(prod: ProductionRow, scenes: SceneRow[], styleProfileR
     production_id: prod.id, aspect: prod.aspect || "9:16",
     source: { style_id: prod.style_id ?? null, reference_id: prod.reference_id ?? null, dna_v2: dna },
     direction: dir,
-    scenes: sorted.map((s, i) => sceneFrom(s, i, sorted.length, dir, byIdx.get(s.idx))),
+    scenes: sorted.map((s, i) => sceneFrom(s, i, sorted.length, dir, byIdx.get(s.idx), directives?.[s.idx])),
     notes,
   };
 }
