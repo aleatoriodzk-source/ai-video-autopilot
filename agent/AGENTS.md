@@ -1,0 +1,1 @@
+- Stage 5 video queries come from scene_query (agent/visuals.py): name + direction.action/visual_description + years, never the video title; _yt_searches sends the full contextual query, DNA media_rule only picks the style word — keeps action/context the auditor saw lost.

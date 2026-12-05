@@ -222,7 +222,13 @@ CLUB_WORDS = {"schalke", "bayern", "dortmund", "barcelona", "madrid", "real", "j
               "botafogo", "cruzeiro", "atletico", "benfica", "porto", "ajax", "napoli", "roma", "lazio", "tottenham", "everton", "wolfsburg",
               "leipzig", "leverkusen", "monaco", "lyon", "marseille", "sevilla", "valencia", "boca", "river", "wycombe", "watford"}
 
-_SENT_START = {"ate", "quando", "mas", "depois", "antes", "entao", "agora", "hoje", "ainda", "nunca", "sempre", "porque", "como", "onde", "essa", "esse", "este", "esta", "isso", "aqui", "ali", "tudo", "nada", "muitos", "muitas", "poucos", "alguns", "cada", "outro", "outra", "mesmo", "apenas", "logo", "assim"}
+_SENT_START = {"nao", "voce", "voces", "sabia", "imagine", "existe", "existem", "foi", "era", "ele", "ela", "eles", "elas", "sera", "veja", "olha", "saiba", "conheca", "descubra", "pois", "entao", "ate", "quando", "mas", "depois", "antes", "entao", "agora", "hoje", "ainda", "nunca", "sempre", "porque", "como", "onde", "essa", "esse", "este", "esta", "isso", "aqui", "ali", "tudo", "nada", "muitos", "muitas", "poucos", "alguns", "cada", "outro", "outra", "mesmo", "apenas", "logo", "assim"}
+
+
+def _only_sentence_start(text: str, w: str) -> bool:
+    """'Não se assuste...': palavra isolada em maiúscula só no início de frase não é nome; nome real aparece em maiúscula no meio da frase também."""
+    hits = [m.start() for m in re.finditer(r"(?<![\wÀ-ú])" + re.escape(w) + r"(?![\wÀ-ú])", text or "")]
+    return bool(hits) and all(not (text[:i].rstrip()) or text[:i].rstrip()[-1] in ".!?:;\"'“(\n-—" for i in hits)
 
 
 def name_phrases(text: str) -> list[str]:
@@ -236,7 +242,7 @@ def name_phrases(text: str) -> list[str]:
             if w is not None and w[0].isupper() and _norm(w) not in _NAME_STOP and _norm(w) not in _TEAM_WORDS and _norm(w) not in OBJECT_WORDS and len(w) > 2:
                 cur.append(w)
                 continue
-            if cur and (len(cur) > 1 or _norm(cur[0]) not in _SENT_START):
+            if cur and (len(cur) > 1 or (_norm(cur[0]) not in _SENT_START)):
                 out.append(" ".join(cur))
             cur = []
     # "Leon Goretzka Schalke" / "Betty Faria Pecado Capital": só nome+sobrenome é a pessoa; o resto (clube, novela) é contexto.

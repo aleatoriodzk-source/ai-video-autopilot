@@ -497,11 +497,13 @@ BANNED_TITLE = _re.compile(r"(?i)\b(cartoon|animated|animation|animada|desenho|a
 _NEG = "-cartoon -animated -animation -animada -desenho -anime -lego -gaming -walkthrough -interview -entrevista -podcast -toy -unboxing -figure -review -gameplay -podcast -reaction -game -ps5 -fortnite -walkthrough -mod"
 
 
-def _yt_searches(q: str) -> list:
-    _nm = proper_names(q)
-    _qq = (f'"{" ".join(w.capitalize() for w in _nm[0].split())}" ' + " ".join(x for x in q.split() if x.lower() not in _nm[0])) if _nm else q
-    # Presença ativa + anti-lixo: o personagem em ação, nunca brinquedo/jogo/entrevista.
-    return [f"ytsearch8:{_qq} scene shorts {_NEG}", f"ytsearch8:{_qq} in action edit {_NEG}"]
+def _yt_searches(q: str, dna: dict | None = None) -> list:
+    """Consulta contextual inteira (sujeito+ação+obra+ano) em vez de 'nome + in action edit'; o DNA escolhe o estilo de corte."""
+    from selection_rules import name_phrases
+    _nm = name_phrases(q)
+    _qq = (f'"{_nm[0]}" ' + " ".join(x for x in q.split() if x not in _nm[0].split())) if _nm else q
+    style = "cinematic scene" if "cinem" in str((dna or {}).get("media_rule") or "").lower() else "scene"
+    return [f"ytsearch8:{_qq} {_NEG}", f"ytsearch8:{_qq} {style} {_NEG}"]
 
 
 _BW_SCORE: dict = {}
@@ -570,7 +572,7 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
     """Busca no YouTube priorizando Shorts/clipes curtos (o personagem fica em cena o tempo todo) e baixa só o trecho da cena."""
     import random
     entries = []
-    for search in _yt_searches(q):
+    for search in _yt_searches(q, sc.get("_dna")):
         try:
             with _YT_LOCK:
                 cached = _YT_CACHE.get(search)
@@ -1145,7 +1147,7 @@ def _subject(topic: str) -> str:
     return " ".join(t.split()[:3]).title() or topic[:40]
 
 
-_STOP = set("o a os as um uma de do da dos das e em no na nos nas com por para que se seu sua com sobre muito mais quando onde como the of and with in on at".split())
+_STOP = set("ele ela eles elas não nao isso esse essa sim já ja o a os as um uma de do da dos das e em no na nos nas com por para que se seu sua com sobre muito mais quando onde como the of and with in on at".split())
 _VAGUE = set("expressao expressão chocado chocada anunciando dramatico dramático olhando cena momento close tensao tensão misterioso misteriosa sombrio epico épico conceito simbolizando representando enquanto frente".split())
 
 
@@ -1159,14 +1161,26 @@ def _anchor(sc: dict) -> str:
 
 
 def _clean_q(q: str, topic: str = "") -> str:
-    """Busca concreta: nomes próprios + até 3 substantivos; nada de frase poética da narração."""
-    names = proper_names(q)  # nunca herda palavras do título ("Copas", "Mundo") como se fossem nomes
-    q = re.sub(r"\b(19|20)\d{2}\b", " ", q)  # anos poluem a busca
-    words = [w for w in re.sub(r"[^\wÀ-ÿ ]", " ", q).split() if not w.isdigit() if w.lower() not in _STOP and w.lower() not in _VAGUE and len(w) > 2]
-    rest = [w for w in words if not any(w.lower() in n.lower() for n in names)][:3 if not names else 2]
-    # nunca descartar o personagem: mantém todos os nomes (até 5), na ordem original
-    out = " ".join(list(dict.fromkeys(names))[:5] + rest).strip()
-    return out or q[:40]
+    """Busca concreta preservando nomes, anos, ação e contexto (Fase 1); só remove palavras vazias e adjetivos poéticos."""
+    words = [w for w in re.sub(r"[^\wÀ-ÿ' -]", " ", q).split() if (w.isdigit() and len(w) == 4) or (w.lower() not in _STOP and w.lower() not in _VAGUE and len(w) > 2)]
+    return " ".join(list(dict.fromkeys(words))[:12]).strip()
+
+
+def scene_query(sc: dict, topic: str = "") -> str:
+    """Sujeito + ação + objeto + obra/acontecimento + ano: usa direction.action e visual_description do Diretor Criativo.
+    Nunca toma palavras do título do vídeo (regra do projeto); a obra vem da própria cena."""
+    d = sc.get("_direction") or {}
+    narr = sc.get("narration") or ""
+    base = sc.get("visual_query") or ""
+    action = d.get("action") or sc.get("visual_description") or ""
+    from selection_rules import name_phrases
+    names = list(dict.fromkeys(name_phrases(" ".join([base, narr, action]))))[:2]
+    years = list(dict.fromkeys(re.findall(r"\b(?:19|20)\d{2}\b", " ".join([narr, base, action]))))[:1]
+    body = _clean_q(" ".join([action, base]) if action else (base or narr[:80]))
+    low = body.lower()
+    head = [n for n in names if n.lower() not in low]
+    tail = [x for x in years if x.lower() not in low]
+    return _clean_q(" ".join(head + [body] + tail)) or _clean_q(narr[:80])
 
 
 
@@ -1401,7 +1415,12 @@ def pick_visuals(runner, job, ctx) -> None:
         return _video_ok(path) if path.suffix == ".mp4" else _img_ok(path)
     import plan_options as _po
     _plan = ctx.get("production_plan")
+    _pdir = ((_plan or {}).get("direction") or {}) if isinstance(_plan, dict) else {}
+    _dna = {k: (_pdir.get(k) or {}).get("value") if isinstance(_pdir.get(k), dict) else _pdir.get(k) for k in ("media_rule", "hook_media", "avg_shot_s")}
+    _pscenes = {p.get("idx"): p for p in ((_plan or {}).get("scenes") or [])} if isinstance(_plan, dict) else {}
     for sc in ctx["scenes"]:
+        sc["_direction"] = (_pscenes.get(sc["idx"]) or {}).get("direction") or {}
+        sc["_dna"] = _dna
         ch = _po.locked_choice(_plan, sc["idx"])
         if ch:
             sc["_plan_choice"] = ch
@@ -1482,7 +1501,8 @@ def pick_visuals(runner, job, ctx) -> None:
                 return {"id": aid, "key": f"b:{vid}", "kind": "video", "source": "youtube", "url": choice["url"], "query": "opção B"}
             runner.log(job, f"cena {sc['idx'] + 1}: opção B escolhida não baixou — seguindo a busca normal", "warn", "visuals")
         research = _po.research_query(prod, sc["idx"])
-        q0 = _clean_q(research, topic) if research else _clean_q(_anchor(sc), topic)
+        q0 = _clean_q(research, topic) if research else scene_query(sc, topic)
+        runner.log(job, f"cena {sc['idx'] + 1}: busca '{q0}'" + (f" (DNA: {sc['_dna'].get('media_rule')})" if (sc.get('_dna') or {}).get('media_rule') else ""), step="visuals")
         if research:
             runner.log(job, f"cena {sc['idx'] + 1}: nova busca pedida no editor: '{research}'", step="visuals")
         # Cena de "ruptura": cita alguém que não está no tema → busca fora do mestre.
