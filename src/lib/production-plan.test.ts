@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildPlan, readPlan, lockSceneMedia, ProductionPlan } from "./production-plan";
+import { buildPlan, readPlan, lockSceneMedia, ProductionPlan, directionFrom } from "./production-plan";
 
 const prod = { id: "p1", aspect: "9:16", style_id: null, reference_id: null, settings: {} };
 const scenes = [0, 1, 2, 3, 4, 5].map((idx) => ({ idx, narration: `cena ${idx}`, asset_id: idx === 3 ? null : `a${idx}`, duration_s: 3 }));
@@ -67,5 +67,16 @@ describe("production_plan v2", () => {
     const r = readPlan({ ...prod, production_plan: { version: 2, scenes: "x" } }, scenes, null);
     expect(r.origin).toBe("upgraded_v1");
     expect(r.issues.length).toBeGreaterThan(0);
+  });
+});
+
+describe("directionFrom respeita a escolha gravada na produção", () => {
+  it("settings.video_only vence o padrão mixed sem perfil", () => {
+    expect(directionFrom(null, { video_only: true }).media_rule).toEqual({ value: "video_only", from: "user" });
+    expect(directionFrom(null, { media_rule: "video_only" }).media_rule.value).toBe("video_only");
+  });
+  it("sem escolha explícita continua mixed/image_only como antes", () => {
+    expect(directionFrom(null, { media_rule: "auto" }).media_rule).toEqual({ value: "mixed", from: "default" });
+    expect(directionFrom(null, { image_only: true }).media_rule.value).toBe("image_only");
   });
 });

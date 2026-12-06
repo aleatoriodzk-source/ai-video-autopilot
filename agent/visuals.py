@@ -964,10 +964,28 @@ def _verticalize(path: Path, w: int, h: int) -> bool:
         return False
 
 
+def _overlaps(a, b) -> bool:
+    """Mesma fonte e intervalos que se cruzam = mesma tomada."""
+    sa = a[0] if len(a) == 3 else None
+    sb = b[0] if len(b) == 3 else None
+    return sa == sb and a[-2] < b[-1] and b[-2] < a[-1]
+
+
+def free_master_shot(master: dict):
+    """Tomada mais longa não usada nem sobreposta a uma usada; None quando esgotou (nunca recicla)."""
+    used = master.setdefault("used", set())
+    free = [x for x in master.get("shots") or [] if x not in used and not any(_overlaps(x, u) for u in used)]
+    if not free:
+        return None
+    pick = max(free, key=lambda x: x[-1] - x[-2])
+    used.add(pick)
+    return pick
+
+
 def dna_video_only(sc: dict, prod: dict) -> bool:
     """DNA da referência exige só vídeo (plano V2 ou settings legados). Nunca vira 'mixed' em silêncio."""
     ps = prod.get("settings") or {}
-    return (sc.get("_dna") or {}).get("media_rule") == "video_only" or ps.get("media_rule") == "video_only"
+    return (sc.get("_dna") or {}).get("media_rule") == "video_only" or ps.get("media_rule") == "video_only" or ps.get("video_only") is True
 
 
 def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
@@ -1603,9 +1621,10 @@ def pick_visuals(runner, job, ctx) -> None:
             # garantia de mídia: tomada livre do mestre (sem nova validação) em vez de fundo neutro
             import subprocess as _sp
             with _SELECTION_LOCK:
-                free = [x for x in master["shots"] if x not in master["used"]] or master["shots"]
-                pick = max(free, key=lambda x: x[-1] - x[-2])
-                master["used"].add(pick)
+                pick = free_master_shot(master)
+            if pick is None:
+                runner.log(job, f"cena {sc['idx'] + 1}: tomadas do vídeo-mestre esgotadas (sem reutilização automática)", "warn", "visuals")
+                raise NoMedia(f"cena {sc['idx'] + 1}: master_exhausted — sem tomadas livres no vídeo-mestre; revise a cena")
             a = pick[-2]
             msrc = pick[0] if len(pick) == 3 else master["path"]
             vout = work / f"vid_{sc['idx']:03d}.mp4"

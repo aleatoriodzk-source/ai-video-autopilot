@@ -113,6 +113,10 @@ def test_video_exception_falls_back_to_hd_image_same_query(tmp_path, monkeypatch
         return [{"id": "photo", "url": "local", "page": None, "text": q}]
     monkeypatch.setattr(visuals, "web_images", images)
     monkeypatch.setattr(visuals, "_download", lambda url, out, **kwargs: Image.new("RGB", (720, 480), "gray").save(out))
+    # video_only (booleano gravado na produção) nunca aceita foto
+    assert visuals._web_pick(runner, {}, "Pessoa arquivo", tmp_path, ctx["scenes"][0], ctx["prod"], [], 4, set()) is None
+    # canal misto mantém a foto HD de garantia
+    ctx["prod"]["settings"] = {}
     chosen = visuals._web_pick(runner, {}, "Pessoa arquivo", tmp_path, ctx["scenes"][0], ctx["prod"], [], 4, set())
     assert chosen["id"] == "asset-0"
     # buscas partem da cena original e nunca abandonam a entidade

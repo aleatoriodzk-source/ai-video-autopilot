@@ -119,7 +119,10 @@ export function directionFrom(profile: StructuredStyleProfile | null, settings: 
   const p = profile;
   const avg = p ? usable(p.metrics.avg_shot_s) : null;
   const cpm = p ? usable(p.metrics.cuts_per_min) : null;
-  const rule = p ? usable(p.visual.media_rule) : null;
+  const measured = p ? usable(p.visual.media_rule) : null;
+  // escolha explícita gravada na produção vence o padrão "mixed"
+  const explicit = settings["video_only"] === true || settings["media_rule"] === "video_only" ? "video_only" : settings["image_only"] === true || settings["media_rule"] === "image_only" ? "image_only" : null;
+  const rule = explicit ?? measured;
   const motion = p ? usable(p.visual.motion_default) : null;
   const trans = p ? usable(p.visual.transitions) : null;
   const cap = p ? usable(p.captions.animation) : null;
@@ -131,8 +134,8 @@ export function directionFrom(profile: StructuredStyleProfile | null, settings: 
     avg_shot_s: ov.has("cut_seconds") && userCut ? { value: userCut, from: "user" } : avg ? { value: avg, from: from(p!.metrics.avg_shot_s) } : { value: 2.5, from: "default" },
     cuts_per_min: cpm ? { value: cpm, from: from(p!.metrics.cuts_per_min) } : { value: null, from: "default" },
     // canal que não é só de fotos → gancho insiste em vídeo (regra do DNA da referência)
-    hook_media: rule === "image_only" ? { value: "any", from: from(p!.visual.media_rule) } : { value: "video", from: rule ? from(p!.visual.media_rule) : "default" },
-    media_rule: rule ? { value: rule, from: from(p!.visual.media_rule) } : { value: "mixed", from: "default" },
+    hook_media: rule === "image_only" ? { value: "any", from: explicit ? "user" : from(p!.visual.media_rule) } : { value: "video", from: explicit ? "user" : rule ? from(p!.visual.media_rule) : "default" },
+    media_rule: explicit ? { value: explicit, from: "user" } : rule ? { value: rule, from: from(p!.visual.media_rule) } : { value: "mixed", from: "default" },
     motion_default: motion ? { value: motion, from: from(p!.visual.motion_default) } : { value: "zoom_in", from: "default" },
     transitions: trans && trans.length ? { value: trans, from: from(p!.visual.transitions) } : { value: ["cut"], from: "default" },
     caption_style: cap ? { value: cap, from: from(p!.captions.animation) } : { value: null, from: "default" },

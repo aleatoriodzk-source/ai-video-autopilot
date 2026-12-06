@@ -52,3 +52,23 @@ def test_image_only_keeps_photo_path(monkeypatch, tmp_path):
 def test_dna_reaches_scene_from_plan():
     assert visuals.dna_video_only({"_dna": {"media_rule": "video_only"}}, {"settings": {}})
     assert not visuals.dna_video_only({"_dna": {"media_rule": "mixed"}}, {"settings": {}})
+
+
+def test_dna_video_only_reads_boolean_flag():
+    assert visuals.dna_video_only({"_dna": {"media_rule": "mixed"}}, {"settings": {"video_only": True}})
+    assert not visuals.dna_video_only({}, {"settings": {"video_only": False, "media_rule": "auto"}})
+
+
+def test_master_never_recycles_or_overlaps():
+    m = {"shots": [(0.0, 4.0), (3.0, 6.0), (10.0, 12.0)], "used": set()}
+    a = visuals.free_master_shot(m)
+    b = visuals.free_master_shot(m)
+    assert a == (0.0, 4.0) and b == (10.0, 12.0)  # (3,6) cruza (0,4): bloqueada
+    assert visuals.free_master_shot(m) is None  # esgotou: nada de reciclar
+
+
+def test_master_overlap_is_per_source():
+    m = {"shots": [("a.mp4", 0.0, 4.0), ("b.mp4", 1.0, 3.0)], "used": set()}
+    assert visuals.free_master_shot(m)[0] == "a.mp4"
+    assert visuals.free_master_shot(m)[0] == "b.mp4"
+    assert visuals.free_master_shot(m) is None
