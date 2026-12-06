@@ -33,6 +33,18 @@ describe("production_plan v2", () => {
     expect(plan.scenes[0]!.media.want).toBe("video");
   });
 
+  it("DNA video_only chega intacto e exige vídeo em todas as cenas", () => {
+    const only = { structured: { ...dnaVideo.structured, visual: { media_rule: trait("video_only") } } };
+    const plan = buildPlan(prod, scenes, only);
+    expect(plan.direction.media_rule.value).toBe("video_only");
+    expect(plan.scenes.every((s) => s.media.want === "video")).toBe(true);
+  });
+
+  it("DNA mixed mantém cenas do meio livres", () => {
+    const mixed = { structured: { ...dnaVideo.structured, visual: { media_rule: trait("mixed") } } };
+    expect(buildPlan(prod, scenes, mixed).scenes[2]!.media.want).toBe("any");
+  });
+
   it("canal só de fotos libera o gancho", () => {
     expect(buildPlan(prod, scenes, dnaImages).scenes[0]!.media.want).toBe("any");
   });

@@ -86,10 +86,13 @@ def test_scene_failure_isolated_without_false_success(tmp_path, monkeypatch, loc
         return original(url, out, **kw)
     monkeypatch.setattr(visuals, "_download", download)
     runner = Runner()
-    # Busca esgotada numa cena não trava a produção: recebe mídia provisória da cena vizinha, marcada para revisão.
-    visuals.pick_visuals(runner, {"id": "job"}, ctx)
-    assert len(runner.api.scenes) == 4
-    assert sum(1 for a in runner.api.assets if (a.get("meta") or {}).get("needs_review")) == 1
+    # Busca esgotada: a cena fica needs_review sem mídia de outra cena e a produção para antes do render.
+    with pytest.raises(visuals.media.MediaError, match="aguardando revisão"):
+        visuals.pick_visuals(runner, {"id": "job"}, ctx)
+    failed = runner.api.scenes["s3"]
+    assert failed["status"] == "needs_review" and failed["asset_id"] is None
+    assert not any("borrowed_from_scene" in (a.get("meta") or {}) for a in runner.api.assets)
+    assert sum(1 for x in runner.api.scenes.values() if x.get("status") == "visual_ok") == 3
 
 def test_compressed_documentary_photo_not_rejected_by_bytes(tmp_path):
     out = tmp_path / "archive.jpg"

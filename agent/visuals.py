@@ -964,11 +964,18 @@ def _verticalize(path: Path, w: int, h: int) -> bool:
         return False
 
 
-def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
-    """Mídia real do assunto: TikTok/YouTube conforme a proporção da cena, depois imagem da web."""
+def dna_video_only(sc: dict, prod: dict) -> bool:
+    """DNA da referência exige só vídeo (plano V2 ou settings legados). Nunca vira 'mixed' em silêncio."""
     ps = prod.get("settings") or {}
-    image_only = bool(ps.get("image_only")) or ps.get("media_rule") == "image_only" or bool(re.search(r"(?i)\b(foto|fotos|photo|arquivo|jornal|retrato)\b", q))
-    video_only = not image_only and (bool(ps.get("video_only")) or is_pop(q, prod.get("topic") or ""))
+    return (sc.get("_dna") or {}).get("media_rule") == "video_only" or ps.get("media_rule") == "video_only"
+
+
+def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
+    """Mídia real do assunto: TikTok/YouTube conforme a proporção da cena, depois imagem da web (nunca em video_only)."""
+    ps = prod.get("settings") or {}
+    strict_video = dna_video_only(sc, prod)
+    image_only = not strict_video and (bool(ps.get("image_only")) or ps.get("media_rule") == "image_only" or bool(re.search(r"(?i)\b(foto|fotos|photo|arquivo|jornal|retrato)\b", q)))
+    video_only = strict_video or not image_only and (bool(ps.get("video_only")) or is_pop(q, prod.get("topic") or ""))
     sources = []
     # Igual à referência: canal de fotos não busca vídeo; referência do YouTube nunca busca TikTok.
     # TikTok só quando a referência é comprovadamente do TikTok.
@@ -1004,6 +1011,9 @@ def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
                                   "license": lic, "attribution": f"{c['channel']} — {c['title']}"[:200], "local_path": str(vout), "description": q})["id"]
             return {"id": aid, "key": c["id"]}
     vout.unlink(missing_ok=True)
+    if strict_video:
+        runner.log(job, f"cena {sc['idx'] + 1}: no_video_found — DNA video_only proíbe foto; cena vai para revisão", "warn", "visuals")
+        return None
     if video_only:
         runner.log(job, f"cena {sc['idx'] + 1}: vídeos esgotados — fallback para foto HD", "warn", "visuals")
     return pick_web_image(runner, job, q, work, sc, prod, recent, window)
@@ -1608,7 +1618,7 @@ def pick_visuals(runner, job, ctx) -> None:
                                       "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
                                       "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(vout), "description": q0})["id"]
                 chosen = {"id": aid, "key": f"master:{master['vid']}:{a:.1f}"}
-        if not chosen:
+        if not chosen and not dna_video_only(sc, prod):
             # Garantia final (zero tela preta): primeira foto HD do protagonista, sem validação de IA.
             try:
                 chosen = pick_web_image(runner, job, q0, work, sc, prod, _Recent(), window, strict=False)
@@ -1616,13 +1626,15 @@ def pick_visuals(runner, job, ctx) -> None:
                 runner.log(job, f"foto de garantia: {e}", "warn", "visuals")
         with state_lock:
             reusable = [path for path, query in recent_imgs if query == q0]
-        if not chosen and reusable:
+        if not chosen and reusable and not dna_video_only(sc, prod):
             import shutil as _sh
             _sh.copyfile(reusable[-1], out)
             aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "local_path": str(out), "description": "reaproveitada (Ken Burns)"})["id"]
             chosen = {"id": aid, "key": f"reuse:{sc['idx']}"}
             runner.log(job, f"cena {sc['idx'] + 1}: reaproveitada foto anterior com novo movimento (sem fundo neutro)", "warn", "visuals")
         if not chosen:
+            if dna_video_only(sc, prod):
+                raise NoMedia(f"cena {sc['idx'] + 1}: no_video_found — nenhum vídeo adequado (DNA video_only)")
             raise NoMedia(f"cena {sc['idx'] + 1}: nenhuma mídia adequada; tente novamente ou escolha uma mídia")
         with state_lock:
             recent.append(chosen.get("key") or chosen["id"])
@@ -1723,23 +1735,14 @@ def publish_plan_options(runner, job, prod, ctx, plan_opts, image_only):
 
 
 def fill_failed_scenes(runner, job, prod, ctx, checkpoints, finals, failures):
-    """Etapa 5 nunca trava a produção inteira: cena sem mídia aprovada recebe a mídia aprovada mais próxima (outro trecho),
-    marcada para revisão no editor. Só para de verdade se nenhuma cena tiver mídia."""
-    import shutil
-    if not finals:
-        raise RuntimeError("Etapa 5 sem nenhuma mídia aprovada: " + "; ".join(f"cena {i + 1}: {err}" for i, err in sorted(failures)))
+    """Cena sem mídia aprovada NUNCA recebe mídia de outra cena: fica needs_review (sem asset) com o motivo,
+    e a produção para antes do render para revisão humana — falha visível, nunca sucesso falso."""
     by_idx = {sc["idx"]: sc for sc in ctx["scenes"]}
     for idx, err in sorted(failures):
         sc = by_idx[idx]
-        cp = checkpoints[sc["id"]]
-        near = min(finals, key=lambda k: (abs(k - idx), k))
-        src = Path(finals[near])
-        dst = cp.stage / (f"vid_{idx:03d}.mp4" if src.suffix == ".mp4" else f"img_{idx:03d}.jpg")
-        shutil.copyfile(src, dst)
-        aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video" if src.suffix == ".mp4" else "image",
-                              "source": "web", "local_path": str(cp.work / dst.name), "description": f"provisória (cena {near + 1}) — revisar",
-                              "meta": {"needs_review": True, "reason": str(err)[:300], "borrowed_from_scene": near + 1}})["id"]
-        cp.begin()
-        cp.capture(dst, asset_id=aid)
-        cp.finish(runner, job, dst)
-        runner.log(job, f"cena {idx + 1}: sem mídia aprovada — usada provisoriamente a da cena {near + 1}; marcada para você revisar no editor", "warn", "visuals")
+        reason = "no_video_found" if "no_video_found" in str(err) else "no_media_found"
+        runner.api.call("update_scene", scene_id=sc["id"], fields={"asset_id": None, "status": "needs_review"})
+        sc["asset_id"], sc["status"] = None, "needs_review"
+        runner.log(job, f"cena {idx + 1}: needs_review ({reason}) — {str(err)[:200]}", "warn", "visuals")
+    raise media.MediaError("Etapa 5 aguardando revisão: " + "; ".join(f"cena {i + 1}" for i, _ in sorted(failures))
+                           + " sem mídia adequada. Escolha a mídia no editor ou use Buscar de novo e retome.")

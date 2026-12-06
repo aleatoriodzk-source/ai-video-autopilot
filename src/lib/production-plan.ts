@@ -157,7 +157,7 @@ function sceneFrom(sc: SceneRow, i: number, total: number, dir: ProductionPlan["
   // escolha manual nunca é sobrescrita por rotina automática
   if (prev?.media.manual_lock) return { ...prev, idx: sc.idx, narration: sc.narration ?? prev.narration };
   const intent = d ? intentOfBeat(d.beat, intentFor(i, total)) : prev?.direction ? prev.intent : intentFor(i, total);
-  const want = intent === "hook" ? (dir.hook_media.value === "video" ? "video" : "any") : dir.media_rule.value === "image_only" ? "image" : "any";
+  const want = intent === "hook" ? (dir.hook_media.value === "video" ? "video" : "any") : dir.media_rule.value === "image_only" ? "image" : dir.media_rule.value === "video_only" ? "video" : "any";
   const trans = dir.transitions.value;
   const us = new Set(prev?.user_set ?? []);
   const motion = us.has("motion") && prev ? prev.motion : sc.motion || dir.motion_default.value;

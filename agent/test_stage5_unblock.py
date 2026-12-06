@@ -59,8 +59,9 @@ def test_cancel_kills_running_child_process():
     visuals.CANCEL.clear()
 
 
-def test_exhausted_search_never_stops_production(tmp_path, monkeypatch):
-    """Cena sem nenhuma mídia aprovada recebe a mídia da cena mais próxima marcada para revisão; o job segue."""
+def test_exhausted_search_marks_review_without_borrowing(tmp_path, monkeypatch):
+    """Cena sem mídia aprovada fica needs_review sem mídia de outra cena; a produção para antes do render."""
+    import pytest
     from test_visual_workers import context, Runner
     from PIL import Image
     ctx = context(tmp_path, 3)
@@ -74,6 +75,7 @@ def test_exhausted_search_never_stops_production(tmp_path, monkeypatch):
     monkeypatch.setattr(visuals, "pick_web_image", fake_pick)
     monkeypatch.setattr(visuals, "_web_pick", lambda *a, **k: fake_pick(*a[:8]))
     runner = Runner()
-    visuals.pick_visuals(runner, {"id": "job"}, ctx)
-    assert len(runner.api.scenes) == 3
-    assert sum(1 for a in runner.api.assets if (a.get("meta") or {}).get("needs_review")) == 1
+    with pytest.raises(visuals.media.MediaError):
+        visuals.pick_visuals(runner, {"id": "job"}, ctx)
+    assert runner.api.scenes["s1"]["status"] == "needs_review" and runner.api.scenes["s1"]["asset_id"] is None
+    assert len(runner.api.assets) == 2
