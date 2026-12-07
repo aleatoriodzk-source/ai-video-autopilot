@@ -222,6 +222,11 @@ CLUB_WORDS = {"schalke", "bayern", "dortmund", "barcelona", "madrid", "real", "j
               "botafogo", "cruzeiro", "atletico", "benfica", "porto", "ajax", "napoli", "roma", "lazio", "tottenham", "everton", "wolfsburg",
               "leipzig", "leverkusen", "monaco", "lyon", "marseille", "sevilla", "valencia", "boca", "river", "wycombe", "watford"}
 
+# Verbos/advérbios/quantificadores que abrem frase ("Quantos Voar", "Aparecer", "Olhar") nunca são nome próprio.
+_PT_VERB_END = re.compile(r"(ar|er|ir|ando|endo|indo|mente)$")
+_FUNC_WORDS = {"quantos", "quantas", "quanto", "quanta", "qual", "quais", "contudo", "porem", "entretanto", "todavia", "infelizmente",
+    "felizmente", "praticamente", "varios", "varias", "todos", "todas", "muito", "pouco", "talvez", "inclusive", "afinal", "enfim",
+    "jamais", "tambem", "ser", "ter", "ver", "dar", "ler", "ir", "toda", "todo", "voar", "correr", "so", "ja", "nem", "mais", "menos", "seu", "sua", "seus", "suas", "nesse", "nessa", "neste", "nesta", "dessa", "desse"}
 _SENT_START = {"nao", "voce", "voces", "sabia", "imagine", "existe", "existem", "foi", "era", "ele", "ela", "eles", "elas", "sera", "veja", "olha", "saiba", "conheca", "descubra", "pois", "entao", "ate", "quando", "mas", "depois", "antes", "entao", "agora", "hoje", "ainda", "nunca", "sempre", "porque", "como", "onde", "essa", "esse", "este", "esta", "isso", "aqui", "ali", "tudo", "nada", "muitos", "muitas", "poucos", "alguns", "cada", "outro", "outra", "mesmo", "apenas", "logo", "assim"}
 
 
@@ -231,17 +236,44 @@ def _only_sentence_start(text: str, w: str) -> bool:
     return bool(hits) and all(not (text[:i].rstrip()) or text[:i].rstrip()[-1] in ".!?:;\"'“(\n-—" for i in hits)
 
 
+def _sentence_word(w: str, at_start: bool = False) -> bool:
+    """Palavra gramatical/verbo PT capitalizado só por abrir frase. Nomes reais ("Cometa", "Humano", "Will") passam."""
+    n = _norm(w)
+    if n in _FUNC_WORDS or n in _SENT_START:
+        return True
+    return at_start and len(n) > 3 and bool(_PT_VERB_END.search(n)) and n not in _NAME_KEEP
+
+
+# Nomes reais que terminam como verbo/advérbio (evita falsos negativos do sufixo verbal).
+_NAME_KEEP = {"thor", "victor", "vitor", "heitor", "igor", "junior", "oscar", "cesar", "edgar", "omar", "baltazar", "mar", "vader",
+    "spider", "joker", "lucifer", "sniper", "hunter", "silver", "oliver", "walter", "peter", "parker", "baker", "carter", "flor",
+    "astor", "dior", "ivar", "kar", "pikachu", "goku", "sasuke", "itachi", "ichigo", "luffy", "zoro", "naruto", "dio", "maria",
+    "julia", "sofia", "lucia", "patricia", "claudia", "silvia", "gloria", "lidia", "virginia", "valeria", "amelia", "emilia",
+    "alicia", "cecilia", "natalia", "olivia", "ofelia", "georgia", "pandora", "mia", "lia", "tia", "dalia", "india", "bolivia",
+    "colombia", "russia", "siberia", "bahia", "jamaica", "cidade", "alvorada", "brado", "prado", "machado", "conrado", "eduardo",
+    "ricardo", "leonardo", "bernardo", "gerardo", "fernando", "orlando", "rolando", "armando", "rolando", "alado", "toledo",
+    "acevedo", "ido", "cupido", "lou", "bou", "neymar", "kylian", "amar", "pilar", "guimar", "almir", "vladimir", "yamir",
+    "samir", "nadir", "jair", "moacir", "altair", "emir", "bashir", "kashmir", "dior", "condor", "meruem", "netero", "gon",
+    "killua", "toguro", "togashi", "humano", "humana", "cometa", "flash", "superman", "batman"}
+
+
 def name_phrases(text: str) -> list[str]:
     """Nomes próprios reais (pessoa/obra) preservando caixa: sequências de palavras capitalizadas, sem seleções/clubes nem
     palavras genéricas (World Cup, Copas, Mundo). Nunca usa o título do vídeo."""
     out = []
     for m in re.finditer(r"(?:\b[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÀ-ú'-]+(?:\s+(?:de|da|do|dos|das|e)?\s*)?)+", text or ""):
         words = [w for w in re.split(r"\s+", m.group(0).strip()) if w]
+        _pre = (text or "")[:m.start()].rstrip()
+        _start = not _pre or _pre[-1] in ".!?:;\"'“(\n-—"
+        while words and _start and _sentence_word(words[0], True):
+            words = words[1:]
         cur = []
         for w in words + [None]:
             if w is not None and w[0].isupper() and _norm(w) not in _NAME_STOP and _norm(w) not in _TEAM_WORDS and _norm(w) not in OBJECT_WORDS and len(w) > 2:
                 cur.append(w)
                 continue
+            while cur and _sentence_word(cur[0]):
+                cur = cur[1:]
             if cur and (len(cur) > 1 or (_norm(cur[0]) not in _SENT_START)):
                 out.append(" ".join(cur))
             cur = []

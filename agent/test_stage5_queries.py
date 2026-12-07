@@ -10,7 +10,8 @@ def test_query_keeps_year_action_and_uses_direction():
     sc = {"narration": "Ele segurou um ônibus inteiro.", "visual_query": "Spider-Man holding bus",
           "_direction": {"action": "Spider-Man segurando ônibus em Spider-Man 2 2004"}}
     q = visuals.scene_query(sc, "Homem-Aranha")
-    assert "2004" in q and "segurando" in q and "ônibus" in q
+    assert "2004" in q and "holding bus" in q and "ônibus" in q
+    assert "segurando" not in q  # Bloco 2: verbo PT não contamina a busca em inglês
     assert "Homem-Aranha" not in q  # nunca usa o título do vídeo
 
 

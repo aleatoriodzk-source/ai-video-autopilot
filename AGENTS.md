@@ -32,3 +32,4 @@
 - Library picks reach productions.settings only via libraryToSettings and live in user_settings.data.biblioteca; sfx_kinds apply only without a reference SFX kit — reference DNA wins.
 - Block B: principles in knowledge_principles (user_id NULL = curated) via src/lib/knowledge.ts; channel scope = same owner+reference, feedback only adds `candidate` rows until reviewPrinciple — isolation + human-validated learning.
 - runScript stores script.writer and a fresh plan with optional scene.direction (agent ignores it) — Block A render unchanged.
+- Stage 5 YouTube queries: name_phrases strips PT verbs/function words that open a sentence; _yt_searches quotes only 2+-word entities; animation negatives (_NEG/BANNED_TITLE) are dropped only when anim_niche(topic/DNA) says HQ/anime/animation — avoids empty searches without loosening other niches.

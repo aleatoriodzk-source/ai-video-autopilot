@@ -493,17 +493,41 @@ def _yt_remember(search: str, entries: list) -> None:
         except OSError:
             pass
 import re as _re
-BANNED_TITLE = _re.compile(r"(?i)\b(cartoon|animated|animation|animada|desenho|anime|interview|entrevista|podcast|cortes?|react|reaction|reação|legendado|subtitles?|lyrics?|toys?|brinquedos?|unboxing|figures?|boneco|action figure|lego|review|gameplay|walkthrough|ps5|ps4|xbox|fortnite|mod|cam|camrip|gaming|playthrough|minecraft|roblox|gta|fan ?made|ai generated)\b")
-_NEG = "-cartoon -animated -animation -animada -desenho -anime -lego -gaming -walkthrough -interview -entrevista -podcast -toy -unboxing -figure -review -gameplay -podcast -reaction -game -ps5 -fortnite -walkthrough -mod"
+_ANIM_WORDS = r"cartoon|animated|animation|animada|desenho|anime"
+_ANIM_NEG = "-cartoon -animated -animation -animada -desenho -anime"
+_BASE_BANNED = r"interview|entrevista|podcast|cortes?|react|reaction|reação|legendado|subtitles?|lyrics?|toys?|brinquedos?|unboxing|figures?|boneco|action figure|lego|review|gameplay|walkthrough|ps5|ps4|xbox|fortnite|mod|cam|camrip|gaming|playthrough|minecraft|roblox|gta|fan ?made|ai generated"
+BANNED_TITLE = _re.compile(rf"(?i)\b({_ANIM_WORDS}|{_BASE_BANNED})\b")
+BANNED_TITLE_ANIM_OK = _re.compile(rf"(?i)\b({_BASE_BANNED})\b")
+_NEG_BASE = "-lego -gaming -walkthrough -interview -entrevista -podcast -toy -unboxing -figure -review -gameplay -reaction -game -ps5 -fortnite -mod"
+_NEG = f"{_ANIM_NEG} {_NEG_BASE}"
+# Nichos cujo universo É animação/HQ: nesses, "anime/animation/cartoon" é conteúdo legítimo, não poluição.
+_ANIM_NICHE = _re.compile(r"(?i)\b(anime|animes|mang[aá]s?|hq|hqs|quadrinhos?|comics?|marvel|dc|super-?her[óo]is?|super-?heroes?|heróis?|heroes?|vil[aã]o|villain|desenhos?|cartoons?|anima[çc][ãa]o|animation|animated|pixar|disney|dreamworks|naruto|dragon ball|one piece|hunter x hunter|pok[eé]mon|ghibli)\b")
 
 
-def _yt_searches(q: str, dna: dict | None = None) -> list:
-    """Consulta contextual inteira (sujeito+ação+obra+ano) em vez de 'nome + in action edit'; o DNA escolhe o estilo de corte."""
+def anim_niche(*texts, dna: dict | None = None) -> bool:
+    """Tema/DNA do canal pertence a HQ/anime/animação? Então animação não é termo negativo."""
+    d = dna or {}
+    blob = " ".join([*(str(t or "") for t in texts), str(d.get("niche") or ""), str(d.get("genre") or "")])
+    return bool(_ANIM_NICHE.search(blob))
+
+
+def neg_terms(anim_ok: bool) -> str:
+    return _NEG_BASE if anim_ok else _NEG
+
+
+def banned_title(anim_ok: bool):
+    return BANNED_TITLE_ANIM_OK if anim_ok else BANNED_TITLE
+
+
+def _yt_searches(q: str, dna: dict | None = None, anim_ok: bool = False) -> list:
+    """Consulta contextual inteira (sujeito+ação+obra+ano); aspas só em entidade de 2+ palavras comprovada
+    (nunca em palavra isolada/verbo de início de frase); termos negativos dependem do nicho."""
     from selection_rules import name_phrases
-    _nm = name_phrases(q)
-    _qq = (f'"{_nm[0]}" ' + " ".join(x for x in q.split() if x not in _nm[0].split())) if _nm else q
+    _nm = [n for n in name_phrases(q) if len(n.split()) >= 2]
+    _qq = (f'"{_nm[0]}" ' + " ".join(x for x in q.split() if x not in _nm[0].split())).strip() if _nm else q
     style = "cinematic scene" if "cinem" in str((dna or {}).get("media_rule") or "").lower() else "scene"
-    return [f"ytsearch8:{_qq} {_NEG}", f"ytsearch8:{_qq} {style} {_NEG}"]
+    neg = neg_terms(anim_ok)
+    return [f"ytsearch8:{_qq} {neg}", f"ytsearch8:{_qq} {style} {neg}"]
 
 
 _BW_SCORE: dict = {}
@@ -572,7 +596,8 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
     """Busca no YouTube priorizando Shorts/clipes curtos (o personagem fica em cena o tempo todo) e baixa só o trecho da cena."""
     import random
     entries = []
-    for search in _yt_searches(q, sc.get("_dna")):
+    _anim = anim_niche(sc.get("_topic"), q, dna=sc.get("_dna"))
+    for search in _yt_searches(q, sc.get("_dna"), _anim):
         try:
             with _YT_LOCK:
                 cached = _YT_CACHE.get(search)
@@ -592,7 +617,7 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
     names = proper_names(q)
     entries = [e for e in entries if e.get("id") and e.get("id")
                and not (names and not any(nm in (e.get("title") or "").lower() for nm in names))
-               and not BANNED_TITLE.search((e.get("title") or "").lower())]
+               and not banned_title(_anim).search((e.get("title") or "").lower())]
     from concurrent.futures import ThreadPoolExecutor
 
     def plan(e):
@@ -1190,25 +1215,39 @@ def _anchor(sc: dict) -> str:
 
 def _clean_q(q: str, topic: str = "") -> str:
     """Busca concreta preservando nomes, anos, ação e contexto (Fase 1); só remove palavras vazias e adjetivos poéticos."""
-    words = [w for w in re.sub(r"[^\wÀ-ÿ' -]", " ", q).split() if (w.isdigit() and len(w) == 4) or (w.lower() not in _STOP and w.lower() not in _VAGUE and len(w) > 2)]
+    words = [w for w in re.sub(r"[^\wÀ-ÿ' -]", " ", q).split() if (w.isdigit() and len(w) == 4) or (w.lower() not in _STOP and w.lower() not in _VAGUE and (len(w) > 2 or (w.isupper() and len(w) == 2)))]
     return " ".join(list(dict.fromkeys(words))[:12]).strip()
 
 
 def scene_query(sc: dict, topic: str = "") -> str:
-    """Sujeito + ação + objeto + obra/acontecimento + ano: usa direction.action e visual_description do Diretor Criativo.
-    Nunca toma palavras do título do vídeo (regra do projeto); a obra vem da própria cena."""
+    """Entidade real + ação visual (EN) + obra/universo + ano. A narração em PT só fornece nomes/anos,
+    nunca verbos soltos; sem ação/visual_query a narração limpa é o último recurso."""
     d = sc.get("_direction") or {}
     narr = sc.get("narration") or ""
     base = sc.get("visual_query") or ""
     action = d.get("action") or sc.get("visual_description") or ""
     from selection_rules import name_phrases
-    names = list(dict.fromkeys(name_phrases(" ".join([base, narr, action]))))[:2]
+    names = list(dict.fromkeys(n for part in (base, narr, action) for n in name_phrases(part)))[:2]
     years = list(dict.fromkeys(re.findall(r"\b(?:19|20)\d{2}\b", " ".join([narr, base, action]))))[:1]
-    body = _clean_q(" ".join([action, base]) if action else (base or narr[:80]))
+    # visual_query (EN) primeiro; a ação do diretor complementa só se for em inglês
+    # ação em PT: só substantivos/nomes/anos (obra, objeto, lugar), nunca verbos soltos
+    en_action = action if action and not _looks_pt(action) else " ".join(
+        w for w in (action or "").split() if not _re_verb.search(w.lower().strip(".,!?")))
+    body = _clean_q(" ".join(x for x in [base, en_action] if x)) if (base or en_action) else _clean_q(action or narr[:80])
     low = body.lower()
     head = [n for n in names if n.lower() not in low]
     tail = [x for x in years if x.lower() not in low]
     return _clean_q(" ".join(head + [body] + tail)) or _clean_q(narr[:80])
+
+
+_PT_MARK = re.compile(r"(?i)[ãõçáéíóúâêô]|\b(o|os|as|um|uma|do|da|dos|das|no|na|com|para|pelo|pela|que|não|ele|ela|seu|sua|em)\b")
+
+
+_re_verb = re.compile(r"^[a-zà-ú]{2,}(ar|er|ir|ando|endo|indo|ou|ava|aram|eram)$")
+
+
+def _looks_pt(t: str) -> bool:
+    return len(_PT_MARK.findall(t or "")) >= 2
 
 
 
@@ -1288,13 +1327,14 @@ def _master_pack(runner, job, topic: str, work: Path, links: list | None = None,
     runner.log(job, f"vídeo-mestre: assuntos = {ents}", step="visuals")
     runner.update(job, wait_reason="Baixando e escaneando vídeos base…")
     packs, got, pages = [], set(), []
+    _anim = anim_niche(topic)
     for qi in range(2):
         ent = ents[qi % len(ents)]
         entries = []
         for q in ((" ".join(topic.split()[:8]) if qi == 0 else ent), f"{ent} movie scenes live action", f"{ent} filme cenas", f"{ent} live action edit"):
             try:
-                entries += json.loads(_ytdlp(["--flat-playlist", "-J", f"ytsearch8:{q} {_NEG}"])).get("entries") or []
-                entries = [x for x in entries if not BANNED_TITLE.search(x.get("title") or "")]
+                entries += json.loads(_ytdlp(["--flat-playlist", "-J", f"ytsearch8:{q} {neg_terms(_anim)}"])).get("entries") or []
+                entries = [x for x in entries if not banned_title(_anim).search(x.get("title") or "")]
             except Exception as e:
                 runner.log(job, f"vídeo-mestre: busca '{q}' falhou ({str(e)[:100]})", "warn", "visuals")
             if len(entries) >= 4:
@@ -1449,6 +1489,7 @@ def pick_visuals(runner, job, ctx) -> None:
     for sc in ctx["scenes"]:
         sc["_direction"] = (_pscenes.get(sc["idx"]) or {}).get("direction") or {}
         sc["_dna"] = _dna
+        sc["_topic"] = topic
         ch = _po.locked_choice(_plan, sc["idx"])
         if ch:
             sc["_plan_choice"] = ch
