@@ -550,8 +550,8 @@ def _stream_slice(vid: str, start: float, secs: float, raw: Path) -> bool:
 
 
 def _best_window(raw: Path, need: float, documentary: bool = False) -> float | None:
-    """'Olho' local do V3: assiste o trecho baixado a 4 fps e escolhe a janela com mais ação,
-    sem tela preta e sem imagem congelada. Roda no notebook em <1 s, sem IA."""
+    """Escolhe janela completa sem preto uniforme ou congelamento; pouca luz/movimento não é defeito.
+    Estatísticas técnicas não comprovam personagem, ação, vinheta ou relevância semântica."""
     import re
     try:
         r = _subprocess(["ffmpeg", "-hide_banner", "-i", str(raw), "-vf", "fps=4,scale=160:-2,signalstats,metadata=print",
@@ -560,22 +560,27 @@ def _best_window(raw: Path, need: float, documentary: bool = False) -> float | N
         return None
     ys = [float(x) for x in re.findall(r"signalstats\.YAVG=([\d.]+)", r.stderr)]
     ds = [float(x) for x in re.findall(r"signalstats\.YDIF=([\d.]+)", r.stderr)]
+    lo = [float(x) for x in re.findall(r"signalstats\.YMIN=([\d.]+)", r.stderr)]
+    hi = [float(x) for x in re.findall(r"signalstats\.YMAX=([\d.]+)", r.stderr)]
     n, win = min(len(ys), len(ds)), max(1, int(need * 4))
-    if n < win:
-        if not n or sum(v < 22 for v in ys[:n]) / n > 0.5:
-            return None
-        return 0.0
+    if n < win or len(lo) < n or len(hi) < n or r.returncode != 0:
+        return None
     best, best_s = None, -1e9
     for i in range(0, n - win + 1, 2):
         y, d = ys[i:i + win], ds[i:i + win]
-        dark = sum(1 for v in y if v < 22) / win
-        frozen = sum(1 for v in d if v < 0.4) / win
+        # Limited-range black is ~16. Dark detailed footage is not a black screen.
+        black = sum(1 for j in range(i, i + win) if ys[j] <= 18 and hi[j] <= 20 and hi[j] - lo[j] <= 2)
+        # Ignore the first inter-frame delta: it can refer to a previous shot.
+        frozen = sum(1 for v in d[1:] if v <= 0.001) / max(1, win - 1)
+        if black >= max(1, win // 4) or frozen >= 0.98:
+            continue
         cuts = sum(1 for v in d[1:] if v > 35)  # Scene Detect: pico de YDIF = corte de câmera
-        score = sum(min(v, 25) for v in d) / win - 40 * dark - (2 if documentary else 20) * frozen - 6 * cuts
+        # Do not reward brightness or force action over contemplative reference aesthetics.
+        score = -black - 6 * cuts
         if score > best_s:
             best, best_s = i / 4.0, score
     _BW_SCORE[str(raw)] = best_s
-    return best if best_s > -10 else None
+    return best
 
 
 def prefetch_youtube_searches(queries: list, workers: int = 4) -> None:

@@ -1,5 +1,11 @@
 # Roadmap — Estúdio Inteligente (V3 + V2 + Multifaixa + Biblioteca)
 
+## Bloco 3 — escopo restrito, teto 1,8; interromper em 1,6 créditos
+- [x] Diferenciar preto uniforme/congelamento de cenas escuras ou com pouco movimento; testes locais.
+- [ ] Entidade + universo + ação + contexto visual conjuntamente; aliases nunca aprovam automaticamente (pendente por orçamento).
+- [ ] Reconhecer vinhetas e inadequação semântica visual (pendente por orçamento; estatísticas não comprovam conteúdo).
+- [ ] Homologação Windows após aprovação do Bloco 4; ZIP não atualizado neste bloco.
+
 ## Bloco A — execução atual (sem iniciar B/C/D)
 - [x] Reproduzir e corrigir duração multicena e sincronização, medindo 15 cenas e áudio final.
 - [x] Resolver versões do DNA na mesma referência/usuário, preservar vínculos anteriores e sinalizar falhas.
