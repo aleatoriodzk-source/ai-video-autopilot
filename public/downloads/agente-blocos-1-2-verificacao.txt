@@ -1,0 +1,74 @@
+Pacote dos Blocos 1 e 2 — homologação Windows pendente
+SHA-256: 12584dfb8a5c1d39ea97458da8f7de3e8f399abee2c3967814a15ec2ecc80fda
+Entradas: 57
+Paridade byte a byte: todos os arquivos com origem em agent/, incluindo módulos Python e inicialização, aprovados.
+Integridade ZIP: aprovada. Sem duplicatas, config.json ou cache Python.
+package-manifest.json: hashes atualizados; metadado gerado, sem origem em agent/.
+
+Arquivos:
+agent.py	52119 bytes
+analyzer.py	20073 bytes
+audit.py	7079 bytes
+config.example.json	305 bytes
+fonts/Anton-Regular.ttf	170812 bytes
+fonts/ArchivoBlack-Regular.ttf	90988 bytes
+fonts/BebasNeue-Regular.ttf	61400 bytes
+fonts/Montserrat-Variable.ttf	744936 bytes
+fonts/Oswald-Variable.ttf	172088 bytes
+forensics.py	20582 bytes
+fx.py	14903 bytes
+install_voice_clone.bat	1008 bytes
+install_windows.bat	1824 bytes
+media.py	39395 bytes
+package-manifest.json	5345 bytes
+plan_options.py	3051 bytes
+plan_render.py	2312 bytes
+production_plan.py	3239 bytes
+requirements.txt	117 bytes
+run.bat	958 bytes
+selection_rules.py	26918 bytes
+sfx/CREDITOS.txt	580 bytes
+sfx/boom.wav	366194 bytes
+sfx/click.wav	443674 bytes
+sfx/ding.wav	480078 bytes
+sfx/impact.wav	480078 bytes
+sfx/riser.wav	384078 bytes
+sfx/whoosh.wav	471614 bytes
+slicer.py	6780 bytes
+style_apply.py	14075 bytes
+test_agent.py	1553 bytes
+test_audit.py	2175 bytes
+test_block_a.py	7118 bytes
+test_cut_threshold.py	1580 bytes
+test_day1.py	1312 bytes
+test_e2e_style.py	17110 bytes
+test_forensics.py	5138 bytes
+test_homologation.py	3890 bytes
+test_image_search.py	8406 bytes
+test_library.py	1260 bytes
+test_media_split.py	893 bytes
+test_plan_options.py	1517 bytes
+test_plan_render.py	2777 bytes
+test_production_plan.py	1272 bytes
+test_relevance.py	12319 bytes
+test_selection_rules.py	2941 bytes
+test_stage5_dna.py	3061 bytes
+test_stage5_queries.py	908 bytes
+test_stage5_search.py	2536 bytes
+test_stage5_unblock.py	3266 bytes
+test_style_apply.py	6946 bytes
+test_visual_recovery.py	12745 bytes
+test_visual_workers.py	8972 bytes
+test_voicestudio.py	1125 bytes
+visual_checkpoint.py	8072 bytes
+visuals.py	95512 bytes
+voice.py	10043 bytes
+
+Windows:
+1. Feche run.bat e qualquer processo do agente.
+2. Copie a pasta atual inteira para uma pasta de backup.
+3. Extraia o ZIP em uma pasta temporária.
+4. Copie o conteúdo extraído para a pasta atual do agente, substituindo os arquivos existentes.
+5. Preserve config.json, cookies, vozes, arquivos enviados e pastas de trabalhos/cache existentes. Não copie config.example.json sobre config.json.
+6. Abra run.bat na pasta atual e confira a conexão com o painel. Não é necessário executar install_windows.bat para esta atualização.
+7. Homologue uma produção real; este pacote não comprova que a Etapa 5 está resolvida.
