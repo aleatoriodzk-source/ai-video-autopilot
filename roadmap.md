@@ -1,8 +1,9 @@
 # Roadmap — Estúdio Inteligente (V3 + V2 + Multifaixa + Biblioteca)
 
-## Bloco 3 — escopo restrito, teto 1,8; interromper em 1,6 créditos
+## Bloco 3 — continuação restrita, saldo autorizado até 1,70 créditos
 - [x] Diferenciar preto uniforme/congelamento de cenas escuras ou com pouco movimento; testes locais.
-- [ ] Entidade + universo + ação + contexto visual conjuntamente; aliases nunca aprovam automaticamente (pendente por orçamento).
+- [x] Aliases contextuais e elegibilidade por entidade + universo/obra + ação/objetos nos candidatos YouTube; testes de falsos positivos. Metadados não comprovam conteúdo visual.
+- [ ] Validação conjunta do conteúdo visual real (pendente; conferência atual não fornece essa garantia).
 - [ ] Reconhecer vinhetas e inadequação semântica visual (pendente por orçamento; estatísticas não comprovam conteúdo).
 - [ ] Homologação Windows após aprovação do Bloco 4; ZIP não atualizado neste bloco.
 

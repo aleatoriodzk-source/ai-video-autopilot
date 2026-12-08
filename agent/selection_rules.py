@@ -381,6 +381,84 @@ def relevance(cand: dict, ctx: dict, category: str | None = None) -> dict:
     return {"ok": True, "score": score, "match": match, "reason": f"{ent or 'keywords'}:{score}:{match}"}
 
 
+# Explicit, contextual identities, never substring-based aliases or guessed real names.
+ENTITY_ALIASES = (
+    (("thor", "deus do trovao", "god of thunder"), ("marvel", "avengers", "vingadores", "mcu")),
+    (("iron man", "homem de ferro", "tony stark"), ("marvel", "avengers", "vingadores", "mcu")),
+    (("wolverine", "logan"), ("marvel", "x-men", "x men")),
+    (("superman", "clark kent", "homem de aco"), ("dc", "krypton", "justice league")),
+    (("homelander", "capitao patria"), ("the boys",)),
+    (("human comet", "cometa humano"), ("dc", "justice society")),
+    (("hunter x hunter", "hxh"), ("anime", "manga", "hunter x hunter")),
+    (("avengers infinity war", "vingadores guerra infinita", "infinity war"), ("marvel", "mcu", "avengers")),
+)
+ACTION_GROUPS = (
+    ("fight", "fighting", "battle", "combat", "luta", "lutar", "lutando", "batalha"),
+    ("fly", "flying", "flight", "voar", "voando", "voo"),
+    ("hold", "holding", "wield", "wielding", "segurar", "segurando", "empunha"),
+    ("run", "running", "correr", "correndo"),
+    ("goal", "scoring", "gol", "marcando"),
+    ("sign", "signing", "assinar", "assinando"),
+)
+
+
+def contextual_entities(entity: str, context: str) -> list[str]:
+    """Expand only whole identities within an explicitly supported universe."""
+    out = [entity] if entity else []
+    en, et = _norm(entity), _toks(entity)
+    cn, ct = _norm(context), _toks(context)
+    for aliases, universe in ENTITY_ALIASES:
+        if any(_has(en, et, a) for a in aliases) and any(_has(cn, ct, u) for u in universe):
+            out.extend(aliases)
+    return list(dict.fromkeys(out))
+
+
+def video_candidate_relevance(candidate: dict, sc: dict, q: str) -> dict:
+    """Metadata eligibility only, never proof of visual content. Fail closed on missing context."""
+    direction = sc.get("direction") or {}
+    context = " ".join(str(x or "") for x in (q, sc.get("narration"), sc.get("_topic"),
+                        sc.get("visual_description"), direction.get("visual_description")))
+    ctx = scene_context(sc, q)
+    names = ctx["names"] or name_phrases(q)
+    meta = " ".join(str(candidate.get(k) or "") for k in ("title", "description"))
+    mn, mt = _norm(meta), _toks(meta)
+    cn, ct = _norm(context), _toks(context)
+    def result(ok, reason):
+        return {"ok": ok, "reason": reason, "visual_verified": False}
+    if commercial_reason("", None, meta):
+        return result(False, "commercial")
+    if not names:
+        return result(False, "entity_unresolved")
+    aliases = contextual_entities(names[0], context)
+    if not any(_has(mn, mt, a) for a in aliases):
+        return result(False, "entity_mismatch")
+    # Every identified franchise/secondary work must accompany the identity.
+    required = []
+    for group, universe in ENTITY_ALIASES:
+        if any(_has(cn, ct, a) for a in group):
+            hits = [u for u in universe if _has(cn, ct, u)]
+            if hits:
+                required.append(tuple(hits) + tuple(group) if len(group[0].split()) > 2 else tuple(hits))
+    for name in names[1:]:
+        if not any(_norm(name) == _norm(a) for a in aliases):
+            required.append(tuple(contextual_entities(name, context)))
+    if required and not all(any(_has(mn, mt, term) for term in group) for group in required):
+        return result(False, "universe_or_work_mismatch")
+    action = " ".join(str(x or "") for x in (q, direction.get("action"), sc.get("visual_description")))
+    an, at = _norm(action), _toks(action)
+    actions = [g for g in ACTION_GROUPS if any(_has(an, at, w) for w in g)]
+    if actions and not all(any(_has(mn, mt, w) for w in g) for g in actions):
+        return result(False, "action_mismatch")
+    objects = (_toks(q) | _toks(action)) & OBJECT_WORDS
+    if objects and not objects.issubset(mt):
+        return result(False, "object_mismatch")
+    if ctx["years"] and not ctx["years"].issubset(mt):
+        return result(False, "historical_mismatch")
+    if not required and not actions and not objects and not ctx["years"]:
+        return result(False, "context_unproven")
+    return result(True, "metadata_eligible_not_visual_approval")
+
+
 def scene_queries(ctx: dict, q: str = "") -> list[str]:
     """Buscas progressivas ligadas à cena: exata → entidade+contexto → entidade+sinônimos → entidade+categoria →
     contexto amplo da cena. Nunca usa palavras do título nem troca a entidade."""

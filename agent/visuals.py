@@ -619,10 +619,17 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
     # Clipes curtos primeiro: em vídeos longos um corte cai quase sempre no momento errado.
     entries.sort(key=lambda e: (0 if (e.get("duration") or 999) <= 60 else 1 if (e.get("duration") or 180) <= 90 else 2))
     need = _scene_secs(sc)
-    names = proper_names(q)
-    entries = [e for e in entries if e.get("id") and e.get("id")
-               and not (names and not any(nm in (e.get("title") or "").lower() for nm in names))
-               and not banned_title(_anim).search((e.get("title") or "").lower())]
+    from selection_rules import video_candidate_relevance
+    eligible = []
+    for e in entries:
+        if not e.get("id") or banned_title(_anim).search(e.get("title") or ""):
+            continue
+        decision = video_candidate_relevance(e, sc, q)
+        if decision["ok"]:
+            eligible.append(e)
+        else:
+            runner.log(job, f"cena {sc.get('idx', 0) + 1}: candidato {e.get('id')} recusado: {decision['reason']}", "info", "visuals")
+    entries = eligible
     from concurrent.futures import ThreadPoolExecutor
 
     def plan(e):
@@ -707,7 +714,7 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
             raw.unlink(missing_ok=True)
             start = round(start + off, 1)
             if out.exists() and out.stat().st_size > 20000:
-                return {"id": f"yt:{vid}:{start}", "page": f"https://www.youtube.com/watch?v={vid}&t={int(start)}", "title": e.get("title") or "", "channel": e.get("channel") or e.get("uploader") or ""}
+                return {"id": f"yt:{vid}:{start}", "page": f"https://www.youtube.com/watch?v={vid}&t={int(start)}", "title": e.get("title") or "", "channel": e.get("channel") or e.get("uploader") or "", "selection": {"reason": "metadata_eligible_not_visual_approval", "visual_verified": False}}
     return None
 
 
