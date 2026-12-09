@@ -12,6 +12,7 @@ if not exist cache mkdir cache
 if not exist sfx echo [AVISO] Pasta sfx nao encontrada - os efeitos serao buscados na internet.
 echo FFmpeg OK.
 call .venv\Scripts\activate.bat
-python agent.py --check || (pause & exit /b 1)
-python agent.py
+".venv\Scripts\python.exe" youtube_runtime.py || (pause & exit /b 1)
+".venv\Scripts\python.exe" agent.py --check || (pause & exit /b 1)
+".venv\Scripts\python.exe" agent.py
 pause

@@ -1,5 +1,11 @@
 # Roadmap — Estúdio Inteligente (V3 + V2 + Multifaixa + Biblioteca)
 
+## Etapa 5 — execução controlada atual (sem VIA/NLE/banco)
+- [x] Runtime YouTube fixado, isolamento/atualização registrada e testes reproduzíveis.
+- [x] Correspondência integral de nomes, filtros de conteúdo inadequado e consultas por idioma.
+- [x] Regressões Etapa 5/plano, ZIP com paridade e relatório de instalação.
+- [ ] Homologação real no Windows — depende da execução e dos logs do computador do usuário.
+
 ## Bloco 3 — continuação restrita, saldo autorizado até 1,70 créditos
 - [x] Diferenciar preto uniforme/congelamento de cenas escuras ou com pouco movimento; testes locais.
 - [x] Aliases contextuais e elegibilidade por entidade + universo/obra + ação/objetos nos candidatos YouTube; testes de falsos positivos. Metadados não comprovam conteúdo visual.

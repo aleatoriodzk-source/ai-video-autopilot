@@ -1,0 +1,114 @@
+ETAPA 5 — PACOTE CONTROLADO, NÃO HOMOLOGADO NO WINDOWS
+
+Arquivos modificados: agent/analyzer.py, run.bat, install_windows.bat, requirements.txt,
+selection_rules.py, visuals.py, test_stage5_queries.py, test_visual_workers.py.
+Novos: youtube_runtime.py, query_rules.py, check_youtube.py,
+test_youtube_runtime.py, test_stage5_controlled.py. Documentação: AGENTS.md e roadmap.md.
+_best_window e as proteções video_only/image_only/clonagem não foram alterados.
+
+Versão estável consultada no PyPI: 2026.12.6 (yt-dlp imprime 2026.12.06).
+EJS 0.9.0; Deno instalado no teste Linux: 2.9.9 (dependência exige >=2.9.8).
+Fontes: https://pypi.org/project/yt-dlp/ e documentação oficial yt-dlp/EJS.
+A versão anterior no Windows não foi verificada remotamente: será registrada na primeira execução.
+Runtime isolado instalado com o Python de .venv; ponteiro atômico somente após checagem
+local de importações/versões/Deno. Falha preserva runtime anterior e interrompe o agente.
+Não há reinstalação completa ou atualização automática para versões arbitrárias a cada início.
+Log: .youtube-runtime/updates.jsonl. Preparação não prova compatibilidade com todo vídeo.
+
+Testes: 106 testes Python de Etapa 5/relevância/recuperação/workers aprovados;
+11 testes do plano de produção aprovados. Paridade de todos os módulos Python e dos
+arquivos de inicialização/requirements aprovada byte a byte. Manifesto SHA-256 por entrada.
+Teste antigo que aceitava congelamento em documentários ajustado ao contrato eaf4fa4;
+o algoritmo _best_window permaneceu intacto.
+
+Execução externa Linux: ambiente yt-dlp/EJS/Deno preparado; busca de metadados passou
+antes e após reiniciar. URL direta/download/trecho falharam: vídeo de teste BaW_jenozKc
+indisponível (erro confirmado), não o erro new_player_ytcfg. Não há comprovação de download
+restaurado no Windows. check_youtube.py agora aceita --url para um vídeo público disponível.
+
+LIMITAÇÕES: não implementa VIA. Títulos/aliases/ação/objetos são elegibilidade por metadados,
+não prova do conteúdo visual. Tradução determinística tem vocabulário limitado; não é tradutor geral.
+Não declarar Etapa 5 resolvida ou homologada. Download, trecho e produção real pendentes no PC.
+
+INSTALAÇÃO WINDOWS:
+1. Pare o agente (Ctrl+C). Faça cópia da pasta inteira antes de substituir arquivos.
+2. Extraia o ZIP numa pasta temporária; copie somente os arquivos distribuídos sobre a pasta
+existente do agente. Não apague .venv, .youtube-runtime, config.json, cookies, voices, videos,
+cache, sfx ou qualquer diretório de trabalhos. O pacote não contém config.json nem credenciais.
+3. Execute run.bat. Ele usa .venv\Scripts\python.exe explicitamente e prepara o runtime YouTube.
+Se falhar, não continue tarefas; preserve o log e o ambiente anterior. Não execute o instalador
+completo por rotina. Primeira preparação exige internet; pode levar alguns minutos.
+4. Abra CMD na pasta do agente e execute:
+.venv\Scripts\python.exe check_youtube.py --url "URL_PUBLICA_DE_VIDEO_CURTO_720P"
+5. Feche/reabra o CMD, repita o comando e guarde cache/youtube-check/report.json de ambas
+as execuções (renomeie a primeira cópia antes da segunda). Nunca compartilhe cookies/tokens.
+6. Execute uma produção real de cada DNA relevante; confirme candidatos, downloads,
+trechos, rejeições, ausência de fotos em video_only, ausência de reutilização e needs_review.
+7. Hash no PowerShell: Get-FileHash .\agente-estudio-windows.zip -Algorithm SHA256
+
+SHA-256 ZIP: 14f69db9d16f52a7ed587c1acb6ceb640e860d4f3c66fd5ddfa893de0c837cbf
+
+ARQUIVOS INCLUÍDOS:
+agent.py
+analyzer.py
+audit.py
+check_youtube.py
+config.example.json
+fonts/Anton-Regular.ttf
+fonts/ArchivoBlack-Regular.ttf
+fonts/BebasNeue-Regular.ttf
+fonts/Montserrat-Variable.ttf
+fonts/Oswald-Variable.ttf
+forensics.py
+fx.py
+install_voice_clone.bat
+install_windows.bat
+media.py
+package-manifest.json
+plan_options.py
+plan_render.py
+production_plan.py
+query_rules.py
+requirements.txt
+run.bat
+selection_rules.py
+sfx/CREDITOS.txt
+sfx/boom.wav
+sfx/click.wav
+sfx/ding.wav
+sfx/impact.wav
+sfx/riser.wav
+sfx/whoosh.wav
+slicer.py
+style_apply.py
+test_agent.py
+test_audit.py
+test_block_a.py
+test_cut_threshold.py
+test_day1.py
+test_e2e_style.py
+test_forensics.py
+test_homologation.py
+test_image_search.py
+test_library.py
+test_media_split.py
+test_plan_options.py
+test_plan_render.py
+test_production_plan.py
+test_relevance.py
+test_selection_rules.py
+test_stage5_controlled.py
+test_stage5_dna.py
+test_stage5_queries.py
+test_stage5_relevance.py
+test_stage5_search.py
+test_stage5_unblock.py
+test_style_apply.py
+test_visual_recovery.py
+test_visual_workers.py
+test_voicestudio.py
+test_youtube_runtime.py
+visual_checkpoint.py
+visuals.py
+voice.py
+youtube_runtime.py

@@ -7,6 +7,7 @@ import re
 import subprocess
 import threading
 import time
+import sys
 from pathlib import Path
 
 import forensics
@@ -46,19 +47,17 @@ COOKIES: dict = {}
 
 _UPDATED = False
 _UPDATE_LOCK = threading.Lock()
+_YOUTUBE_COMMAND = None
 
 
 def _self_update() -> None:
-    """Atualiza o yt-dlp 1x por execução: o YouTube muda e versões antigas tomam 403."""
-    global _UPDATED
+    """Offline check; install only a new pinned isolated runtime, never mutate the voice venv."""
+    global _UPDATED, _YOUTUBE_COMMAND
     if _UPDATED:
         return
+    from youtube_runtime import prepare, command
+    _YOUTUBE_COMMAND = command(prepare())
     _UPDATED = True
-    import sys
-    try:
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "yt-dlp"], capture_output=True, timeout=120)
-    except Exception:
-        pass
 
 
 def _ytdlp(args: list[str], timeout: float | None = None) -> str:
@@ -91,12 +90,14 @@ def _ytdlp(args: list[str], timeout: float | None = None) -> str:
             except subprocess.TimeoutExpired:
                 raise RuntimeError(f"yt-dlp: passou de {lim}s sem terminar (rede lenta); pulando")
 
-    p = go(["yt-dlp", *base, *net, *extra, *args])
+    executable = _YOUTUBE_COMMAND or [sys.executable, "-m", "yt_dlp"]
+    p = go([*executable, *base, *net, *extra, *args])
     if p.returncode != 0 and extra and time.monotonic() < deadline:
         # cookie vencido não pode travar tudo: tenta sem a conta
-        p = go(["yt-dlp", *base, *net, *args])
+        p = go([*executable, *base, *net, *args])
     if p.returncode != 0:
-        raise RuntimeError("yt-dlp: " + p.stderr[-800:])
+        hint = "falha interna do extrator/player; verifique versão e log de atualização" if "new_player_ytcfg" in p.stderr else "extração/download falhou"
+        raise RuntimeError(f"yt-dlp ({hint}): " + p.stderr[-800:])
     return p.stdout
 
 

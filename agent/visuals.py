@@ -495,7 +495,7 @@ def _yt_remember(search: str, entries: list) -> None:
 import re as _re
 _ANIM_WORDS = r"cartoon|animated|animation|animada|desenho|anime"
 _ANIM_NEG = "-cartoon -animated -animation -animada -desenho -anime"
-_BASE_BANNED = r"interview|entrevista|podcast|cortes?|react|reaction|reação|legendado|subtitles?|lyrics?|toys?|brinquedos?|unboxing|figures?|boneco|action figure|lego|review|gameplay|walkthrough|ps5|ps4|xbox|fortnite|mod|cam|camrip|gaming|playthrough|minecraft|roblox|gta|fan ?made|ai generated"
+_BASE_BANNED = r"interview|entrevista|podcast|cortes?|react|reaction|reação|legendado|subtitles?|lyrics?|toys?|brinquedos?|unboxing|figures?|boneco|action figure|lego|review|gameplay|walkthrough|ps5|ps4|xbox|fortnite|mod|cam|camrip|gaming|playthrough|minecraft|roblox|gta|fan ?made|ai generated|making[\s-]+of|behind[\s-]+the[\s-]+scenes|(?:movie[\s-]+)?recap|fan[\s-]+trailer|concept[\s-]+trailer|trailer[\s-]+concept|teaser[\s-]+concept|speed[\s-]?art|tribute|bastidores|resumo[\s-]+(?:narrado|do[\s-]+filme)|trailer[\s-]+conceitual"
 BANNED_TITLE = _re.compile(rf"(?i)\b({_ANIM_WORDS}|{_BASE_BANNED})\b")
 BANNED_TITLE_ANIM_OK = _re.compile(rf"(?i)\b({_BASE_BANNED})\b")
 _NEG_BASE = "-lego -gaming -walkthrough -interview -entrevista -podcast -toy -unboxing -figure -review -gameplay -reaction -game -ps5 -fortnite -mod"
@@ -524,7 +524,7 @@ def _yt_searches(q: str, dna: dict | None = None, anim_ok: bool = False) -> list
     (nunca em palavra isolada/verbo de início de frase); termos negativos dependem do nicho."""
     from selection_rules import name_phrases
     _nm = [n for n in name_phrases(q) if len(n.split()) >= 2]
-    _qq = (f'"{_nm[0]}" ' + " ".join(x for x in q.split() if x not in _nm[0].split())).strip() if _nm else q
+    _qq = _re.sub(r"(?<!\w)" + _re.escape(_nm[0]) + r"(?!\w)", lambda m: '"' + m.group() + '"', q, count=1) if _nm else q
     style = "cinematic scene" if "cinem" in str((dna or {}).get("media_rule") or "").lower() else "scene"
     neg = neg_terms(anim_ok)
     return [f"ytsearch8:{_qq} {neg}", f"ytsearch8:{_qq} {style} {neg}"]
@@ -1227,8 +1227,8 @@ def _anchor(sc: dict) -> str:
 
 def _clean_q(q: str, topic: str = "") -> str:
     """Busca concreta preservando nomes, anos, ação e contexto (Fase 1); só remove palavras vazias e adjetivos poéticos."""
-    words = [w for w in re.sub(r"[^\wÀ-ÿ' -]", " ", q).split() if (w.isdigit() and len(w) == 4) or (w.lower() not in _STOP and w.lower() not in _VAGUE and (len(w) > 2 or (w.isupper() and len(w) == 2)))]
-    return " ".join(list(dict.fromkeys(words))[:12]).strip()
+    words = [w for w in re.sub(r"[^\wÀ-ÿ' -]", " ", q).split() if (w.isdigit() and len(w) <= 4) or (w.lower() not in _STOP and w.lower() not in _VAGUE and (len(w) > 2 or (w.isupper() and len(w) == 2)))]
+    return " ".join(list(dict.fromkeys(words))[:24]).strip()
 
 
 def scene_query(sc: dict, topic: str = "") -> str:
@@ -1238,6 +1238,22 @@ def scene_query(sc: dict, topic: str = "") -> str:
     narr = sc.get("narration") or ""
     base = sc.get("visual_query") or ""
     action = d.get("action") or sc.get("visual_description") or ""
+    from query_rules import INTERNATIONAL, english_context, translate_known
+    # Topic decides niche elsewhere, never supplies query words. Scene-owned context only.
+    international = bool(INTERNATIONAL.search(" ".join([base, action])))
+    if international:
+        base = translate_known(base)
+        extra = english_context(action) if _looks_pt(action) else translate_known(action)
+        # If the base itself is PT, keep identities + translated vocabulary, not leftover prose.
+        if _looks_pt(base):
+            base = english_context(sc.get("visual_query") or "")
+        # Narration supplies only identities/years, not incidental actions absent from direction.
+        from selection_rules import name_phrases
+        names = [translate_known(n) for n in name_phrases(narr)]
+        years = re.findall(r"\b(?:19|20)\d{2}\b", " ".join([narr, action, base]))
+        body = " ".join([base, extra])
+        missing = [n for n in names if n.lower() not in body.lower()]
+        return _clean_q(" ".join([base, extra, *missing, *years]))
     from selection_rules import name_phrases
     names = list(dict.fromkeys(n for part in (base, narr, action) for n in name_phrases(part)))[:2]
     years = list(dict.fromkeys(re.findall(r"\b(?:19|20)\d{2}\b", " ".join([narr, base, action]))))[:1]

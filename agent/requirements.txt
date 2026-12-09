@@ -1,6 +1,6 @@
 requests>=2.31
 piper-tts>=1.2.0
-yt-dlp>=2024.10.0
+yt-dlp[default,deno]==2026.12.6
 pytest>=8.0
 edge-tts>=6.1
 opencv-python-headless>=4.9

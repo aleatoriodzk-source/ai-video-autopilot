@@ -147,7 +147,8 @@ def test_documentary_static_window_preserves_black_rejection(tmp_path, monkeypat
     monkeypatch.setattr(visuals, "_subprocess", lambda *a, **k: result)
     stats(100)
     assert visuals._best_window(tmp_path / "photo.mp4", 2) is None
-    assert visuals._best_window(tmp_path / "photo.mp4", 2, documentary=True) == 0
+    # eaf4fa4 intentionally rejects exact freezing in every niche; do not restore the old bypass.
+    assert visuals._best_window(tmp_path / "photo.mp4", 2, documentary=True) is None
     stats(0)
     assert visuals._best_window(tmp_path / "black.mp4", 2, documentary=True) is None
 

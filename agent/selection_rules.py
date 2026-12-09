@@ -206,8 +206,14 @@ def _toks(text: str) -> set:
 
 
 def _has(text_norm: str, toks: set, term: str) -> bool:
-    t = _norm(term)
-    return (t in toks) if " " not in t else (t in text_norm)
+    words = re.findall(r"[a-z0-9]+", _norm(term))
+    if not words:
+        return False
+    if len(words) == 1:
+        return words[0] in toks
+    # Punctuation/whitespace are equivalent separators; letters cannot extend an identity.
+    normalized = " ".join(re.findall(r"[a-z0-9]+", _norm(text_norm)))
+    return re.search(r"(?<!\w)" + re.escape(" ".join(words)) + r"(?!\w)", normalized) is not None
 
 
 # Objetos, armas e lugares nunca viram nome de pessoa (contam só como palavra da cena).

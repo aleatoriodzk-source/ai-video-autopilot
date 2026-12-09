@@ -19,8 +19,8 @@ where ffmpeg >nul 2>nul || (echo Instalando FFmpeg... & winget install -e --id G
 if not exist .venv %PY% -m venv .venv || goto :erro
 call .venv\Scripts\activate.bat
 python -m pip install --upgrade pip
-pip install -r requirements.txt || goto :erro
-pip install --upgrade yt-dlp
+".venv\Scripts\python.exe" -m pip install -r requirements.txt || goto :erro
+".venv\Scripts\python.exe" youtube_runtime.py || goto :erro
 if not exist voices mkdir voices
 if not exist videos mkdir videos
 set BASE=https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR
