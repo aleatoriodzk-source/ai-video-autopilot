@@ -527,7 +527,10 @@ def _yt_searches(q: str, dna: dict | None = None, anim_ok: bool = False) -> list
     _qq = _re.sub(r"(?<!\w)" + _re.escape(_nm[0]) + r"(?!\w)", lambda m: '"' + m.group() + '"', q, count=1) if _nm else q
     style = "cinematic scene" if "cinem" in str((dna or {}).get("media_rule") or "").lower() else "scene"
     neg = neg_terms(anim_ok)
-    return [f"ytsearch8:{_qq} {neg}", f"ytsearch8:{_qq} {style} {neg}"]
+    # Two bounded, independent searches. Never concatenate an alternative's prose.
+    words = q.split()
+    alternate = " ".join(words[:8]) if len(words) > 12 else f"{_qq} {style}"
+    return list(dict.fromkeys([f"ytsearch8:{_qq} {neg}", f"ytsearch8:{alternate} {neg}"]))
 
 
 _BW_SCORE: dict = {}
@@ -621,15 +624,17 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
     need = _scene_secs(sc)
     from selection_rules import video_candidate_relevance
     eligible = []
+    seen_candidates = set()
     for e in entries:
-        if not e.get("id") or banned_title(_anim).search(e.get("title") or ""):
+        if not e.get("id") or e["id"] in seen_candidates or banned_title(_anim).search(e.get("title") or ""):
             continue
+        seen_candidates.add(e["id"])
         decision = video_candidate_relevance(e, sc, q)
-        if decision["ok"]:
-            eligible.append(e)
+        if decision["ok"] and decision.get("status") == "eligible":
+            eligible.append((decision["score"], e))
         else:
-            runner.log(job, f"cena {sc.get('idx', 0) + 1}: candidato {e.get('id')} recusado: {decision['reason']}", "info", "visuals")
-    entries = eligible
+            runner.log(job, f"cena {sc.get('idx', 0) + 1}: candidato {e.get('id')} {decision.get('status', 'rejected')}: {decision['reason']}", "info", "visuals")
+    entries = [e for _, e in sorted(eligible, key=lambda item: -item[0])]
     from concurrent.futures import ThreadPoolExecutor
 
     def plan(e):
@@ -1234,26 +1239,45 @@ def _clean_q(q: str, topic: str = "") -> str:
 def scene_query(sc: dict, topic: str = "") -> str:
     """Entidade real + ação visual (EN) + obra/universo + ano. A narração em PT só fornece nomes/anos,
     nunca verbos soltos; sem ação/visual_query a narração limpa é o último recurso."""
-    d = sc.get("_direction") or {}
+    d = sc.get("_direction") or sc.get("direction") or {}
     narr = sc.get("narration") or ""
     base = sc.get("visual_query") or ""
     action = d.get("action") or sc.get("visual_description") or ""
     from query_rules import INTERNATIONAL, english_context, translate_known
     # Topic decides niche elsewhere, never supplies query words. Scene-owned context only.
-    international = bool(INTERNATIONAL.search(" ".join([base, action])))
+    international = bool(INTERNATIONAL.search(" ".join([base, action])) or re.search(r"(?i)\b(doctor strange|doutor estranho|sinister strange|multiverso|multiverse|wanda|thanos)\b", base + " " + action))
     if international:
-        base = translate_known(base)
-        extra = english_context(action) if _looks_pt(action) else translate_known(action)
-        # If the base itself is PT, keep identities + translated vocabulary, not leftover prose.
-        if _looks_pt(base):
-            base = english_context(sc.get("visual_query") or "")
-        # Narration supplies only identities/years, not incidental actions absent from direction.
-        from selection_rules import name_phrases
-        names = [translate_known(n) for n in name_phrases(narr)]
+        from selection_rules import _norm
+        translations = {"doutor estranho": "Doctor Strange", "feiticeira escarlate": "Scarlet Witch",
+            "nova iorque": "New York", "multiverso da loucura": "Multiverse of Madness",
+            "guerra infinita": "Infinity War", "batalha em titan": "Titan battle",
+            "conjura": "casting spells", "conjurando": "casting spells", "feitiços": "spells",
+            "portais místicos": "magic portals", "olho de agamotto": "Eye of Agamotto",
+            "versão corrompida": "Sinister Strange"}
+        def translated(text):
+            for pt, en in sorted(translations.items(), key=lambda item: -len(item[0])):
+                text = re.sub(r"(?<!\w)" + re.escape(pt) + r"(?!\w)", en, text, flags=re.I)
+            return translate_known(text)
+        def clean_international(text):
+            value = translated(text)
+            # Untranslated prose cannot become an entity just by capitalization.
+            if _looks_pt(text) or re.search(r"(?i)\b(conjura|abre|elimina|caminha|discutem|mundos|corpo|usando|sofrida|seriedade|terra|olhos)\b", text):
+                from query_rules import TRANSLATIONS
+                kept = []
+                for pt, en in {**TRANSLATIONS, **translations}.items():
+                    if re.search(r"(?<!\w)" + re.escape(_norm(pt)) + r"(?!\w)", _norm(text)):
+                        kept.append(en)
+                # Preserve known English entities/places already present in PT direction.
+                for term in ("Doctor Strange", "Stephen Strange", "Sinister Strange", "Thanos", "Wanda", "Darkhold", "Dormammu", "Titan", "New York", "Steve Rogers", "Spider-Man", "Superman", "Batman", "Naruto", "DC Comics"):
+                    if re.search(r"(?i)(?<!\w)" + re.escape(term) + r"(?!\w)", text):
+                        kept.append(term)
+                return " ".join(dict.fromkeys(kept))
+            return value
+        base = clean_international(base)
+        extra = clean_international(action)
         years = re.findall(r"\b(?:19|20)\d{2}\b", " ".join([narr, action, base]))
-        body = " ".join([base, extra])
-        missing = [n for n in names if n.lower() not in body.lower()]
-        return _clean_q(" ".join([base, extra, *missing, *years]))
+        # Narration contributes years only; entities belong to the scene query/direction.
+        return _clean_q(" ".join([base, extra, *years]))
     from selection_rules import name_phrases
     names = list(dict.fromkeys(n for part in (base, narr, action) for n in name_phrases(part)))[:2]
     years = list(dict.fromkeys(re.findall(r"\b(?:19|20)\d{2}\b", " ".join([narr, base, action]))))[:1]

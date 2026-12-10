@@ -286,6 +286,23 @@ def name_phrases(text: str) -> list[str]:
     # "Leon Goretzka Schalke" / "Betty Faria Pecado Capital": só nome+sobrenome é a pessoa; o resto (clube, novela) é contexto.
     people, context = [], []
     for ph in out:
+        # Recognized identities delimit adjacent characters; never split an unknown
+        # real person's compound name merely because its words are capitalized.
+        known = sorted({a for group, _ in ENTITY_ALIASES for a in group}, key=len, reverse=True)
+        pattern = r"(?<!\w)(?:" + "|".join(re.escape(a) for a in known) + r")(?!\w)"
+        matches = list(re.finditer(pattern, _norm(ph)))
+        if matches:
+            cursor = 0
+            for match in matches:
+                prefix = ph[cursor:match.start()].strip()
+                if prefix:
+                    people.append(prefix)
+                people.append(ph[match.start():match.end()])
+                cursor = match.end()
+            suffix = ph[cursor:].strip()
+            if suffix:
+                context.append(suffix)
+            continue
         ws = ph.split()
         if len(ws) >= 4 or (len(ws) == 3 and _norm(ws[-1]) in CLUB_WORDS):
             people.append(" ".join(ws[:2]))
@@ -389,6 +406,17 @@ def relevance(cand: dict, ctx: dict, category: str | None = None) -> dict:
 
 # Explicit, contextual identities, never substring-based aliases or guessed real names.
 ENTITY_ALIASES = (
+    (("doctor strange", "doutor estranho", "stephen strange"), ("marvel", "mcu", "avengers", "vingadores", "multiverse", "multiverso")),
+    (("sinister strange", "strange corrompido", "versao corrompida"), ("marvel", "multiverse", "multiverso", "doctor strange", "doutor estranho")),
+    (("scarlet witch", "feiticeira escarlate", "wanda", "wanda maximoff"), ("marvel", "mcu", "multiverse", "multiverso")),
+    (("thanos",), ("marvel", "mcu", "avengers", "vingadores")),
+    (("hulk", "bruce banner"), ("marvel", "mcu", "avengers", "vingadores")),
+    (("wong",), ("marvel", "doctor strange", "doutor estranho")),
+    (("america chavez", "américa chavez"), ("marvel", "multiverse", "multiverso")),
+    (("dormammu",), ("marvel", "doctor strange", "doutor estranho")),
+    (("gargantos",), ("marvel", "doctor strange", "doutor estranho")),
+    (("spider-man", "homem-aranha", "peter parker"), ("marvel", "mcu")),
+    (("batman", "bruce wayne"), ("dc", "gotham", "justice league")),
     (("thor", "deus do trovao", "god of thunder"), ("marvel", "avengers", "vingadores", "mcu")),
     (("iron man", "homem de ferro", "tony stark"), ("marvel", "avengers", "vingadores", "mcu")),
     (("wolverine", "logan"), ("marvel", "x-men", "x men")),
@@ -414,14 +442,17 @@ def contextual_entities(entity: str, context: str) -> list[str]:
     en, et = _norm(entity), _toks(entity)
     cn, ct = _norm(context), _toks(context)
     for aliases, universe in ENTITY_ALIASES:
-        if any(_has(en, et, a) for a in aliases) and any(_has(cn, ct, u) for u in universe):
+        if any(_norm(entity) == _norm(a) for a in aliases) and any(_has(cn, ct, u) for u in universe):
             out.extend(aliases)
     return list(dict.fromkeys(out))
 
 
 def video_candidate_relevance(candidate: dict, sc: dict, q: str) -> dict:
-    """Metadata eligibility only, never proof of visual content. Fail closed on missing context."""
-    direction = sc.get("direction") or {}
+    """Three metadata outcomes. Eligible permits inspection, never proves pixels.
+    Missing secondary words are not contradictions; scores only rank candidates
+    after mandatory identity/context and negative-content gates.
+    """
+    direction = sc.get("_direction") or sc.get("direction") or {}
     context = " ".join(str(x or "") for x in (q, sc.get("narration"), sc.get("_topic"),
                         sc.get("visual_description"), direction.get("visual_description")))
     ctx = scene_context(sc, q)
@@ -429,40 +460,88 @@ def video_candidate_relevance(candidate: dict, sc: dict, q: str) -> dict:
     meta = " ".join(str(candidate.get(k) or "") for k in ("title", "description"))
     mn, mt = _norm(meta), _toks(meta)
     cn, ct = _norm(context), _toks(context)
-    def result(ok, reason):
-        return {"ok": ok, "reason": reason, "visual_verified": False}
+    score, tags, evidence = 0, [], []
+    def result(status, reason):
+        return {"ok": status == "eligible", "status": status, "reason": reason,
+                "score": score, "tags": tags, "evidence": evidence, "visual_verified": False}
     if commercial_reason("", None, meta):
-        return result(False, "commercial")
+        return result("rejected", "commercial")
+    prohibited = r"\b(review|podcast|interview|entrevista|react|reaction|gameplay|walkthrough|gaming|trailer|recap|ranking|listicle|essay|ensaio|teoria|theory|sem spoilers|no spoilers|making of|behind the scenes|speedart|tribute)\b|\bwhat if\b|\btop\s+\d+\b|\bis the reason\b"
+    if re.search(prohibited, mn):
+        return result("rejected", "prohibited_format")
     if not names:
-        return result(False, "entity_unresolved")
+        return result("inconclusive", "entity_unresolved")
     aliases = contextual_entities(names[0], context)
-    if not any(_has(mn, mt, a) for a in aliases):
-        return result(False, "entity_mismatch")
-    # Every identified franchise/secondary work must accompany the identity.
-    required = []
-    for group, universe in ENTITY_ALIASES:
-        if any(_has(cn, ct, a) for a in group):
-            hits = [u for u in universe if _has(cn, ct, u)]
-            if hits:
-                required.append(tuple(hits) + tuple(group) if len(group[0].split()) > 2 else tuple(hits))
-    for name in names[1:]:
-        if not any(_norm(name) == _norm(a) for a in aliases):
-            required.append(tuple(contextual_entities(name, context)))
-    if required and not all(any(_has(mn, mt, term) for term in group) for group in required):
-        return result(False, "universe_or_work_mismatch")
+    identity = any(_has(mn, mt, a) for a in aliases)
+    # Explicit foreign franchises are negative evidence, unlike an omitted MCU label.
+    franchises = (("marvel", "mcu", "avengers", "vingadores"), ("dc", "justice league", "gotham", "krypton"), ("the boys",))
+    expected = [g for g in franchises if any(_has(cn, ct, a) for a in g)]
+    foreign = [g for g in franchises if g not in expected and any(_has(mn, mt, a) for a in g)]
+    if expected and foreign and not any(_has(mn, mt, a) for g in expected for a in g):
+        return result("rejected", "universe_or_work_mismatch")
+    # An explicit vs-confrontation with a different participant is not a generic
+    # absence of secondary words. Use title only; descriptions may mention cameos.
+    title = _norm(candidate.get("title") or "")
+    if re.search(r"\b(vs|versus|contra)\b", title):
+        participants = [g for g, _ in ENTITY_ALIASES[:12] if any(_has(title, _toks(title), a) for a in g)]
+        planned = [g for g in participants if any(_has(cn, ct, a) for a in g)]
+        if len(participants) >= 2 and planned and any(g not in planned for g in participants):
+            if not identity:
+                return result("rejected", "clash_mismatch")
+            return result("inconclusive", "different_confrontation")
+    works = (("infinity war", "avengers infinity war", "vingadores guerra infinita", "vingadores guerra de infinita"),
+             ("multiverse of madness", "multiverse madness", "multiverso da loucura", "multiverso loucura"),
+             ("avengers endgame", "vingadores ultimato"))
+    locations = (("titan", "tita", "titã"), ("sanctum", "sanctum sanctorum"), ("darkhold",), ("dormammu",))
+    work_hit = any(any(_has(cn, ct, a) for a in g) and any(_has(mn, mt, a) for a in g) for g in works)
+    event_hit = any(any(_has(cn, ct, a) for a in g) and any(_has(mn, mt, a) for a in g) for g in locations)
+    # Known event + exact work + matching planned battle can establish textual
+    # eligibility without a protagonist literal. Generic franchise words cannot.
+    battle = any(_has(cn, ct, a) for a in ACTION_GROUPS[0]) and any(_has(mn, mt, a) for a in ACTION_GROUPS[0])
+    if not identity and not (work_hit and event_hit and battle):
+        return result("rejected", "entity_mismatch")
+    if identity:
+        score += 6
+        evidence.append("identity")
+    if work_hit:
+        score += 3
+        evidence.append("specific_work")
+    if event_hit:
+        score += 3
+        evidence.append("scene_event")
     action = " ".join(str(x or "") for x in (q, direction.get("action"), sc.get("visual_description")))
     an, at = _norm(action), _toks(action)
     actions = [g for g in ACTION_GROUPS if any(_has(an, at, w) for w in g)]
-    if actions and not all(any(_has(mn, mt, w) for w in g) for g in actions):
-        return result(False, "action_mismatch")
+    action_hit = any(_has(mn, mt, w) for g in actions for w in g)
+    if action_hit:
+        score += 2
+        evidence.append("action")
+    if actions and re.search(r"\b(portrait|retrato|static image|foto)\b", mn):
+        return result("rejected", "action_mismatch")
     objects = (_toks(q) | _toks(action)) & OBJECT_WORDS
-    if objects and not objects.issubset(mt):
-        return result(False, "object_mismatch")
-    if ctx["years"] and not ctx["years"].issubset(mt):
-        return result(False, "historical_mismatch")
-    if not required and not actions and not objects and not ctx["years"]:
-        return result(False, "context_unproven")
-    return result(True, "metadata_eligible_not_visual_approval")
+    object_hit = bool(objects & mt)
+    if object_hit:
+        score += 1
+        evidence.append("object")
+    if objects and not object_hit and mt & OBJECT_WORDS:
+        return result("inconclusive", "object_context_uncertain")
+    if ctx["years"] & mt:
+        score += 1
+        evidence.append("year")
+    compilation = r"\b(compilation|all powers|best (?:fight )?scenes|moments|melhores lutas|pack de cenas|melhores momentos|edits|deleted scenes)\b|\blutas\s+habilidades\s+magias"
+    if re.search(compilation, " ".join(re.findall(r"[a-z0-9]+", mn))):
+        tags.append("compilation_risk")
+        score -= 3
+        return result("inconclusive", "compilation_risk")
+    if actions and re.search(r"\b(conversando|talking|conversation|dialogue)\b", mn) and not action_hit:
+        return result("inconclusive", "action_context_uncertain")
+    # Opaque nicknames need corroboration; literal compound identities do not
+    # need every prop/action/year repeated in the title.
+    literal = _has(mn, mt, names[0])
+    distinctive = any(_has(mn, mt, a) for a in aliases if a in ("doctor strange", "doutor estranho", "stephen strange", "sinister strange", "scarlet witch", "feiticeira escarlate", "homem-aranha", "spider-man"))
+    if identity and not literal and not distinctive and not (work_hit or event_hit or action_hit and any(_has(mn, mt, a) for g in expected for a in g)):
+        return result("inconclusive", "context_unproven")
+    return result("eligible", "metadata_eligible_not_visual_approval")
 
 
 def scene_queries(ctx: dict, q: str = "") -> list[str]:
