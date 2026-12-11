@@ -104,6 +104,8 @@ export type SceneRow = { idx: number; narration?: string | null; caption?: strin
 const isObj = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown): number | null => { const n = typeof v === "string" ? Number(v) : v; return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null; };
 const usable = <T,>(t: Trait<T>): T | null => (t.value != null && (t.basis === "measured" ? t.confidence !== "none" : t.basis === "inferred" && (t.confidence === "high" || t.confidence === "medium")) ? t.value : null);
+// Métricas de ritmo exigem confiança suficiente e números finitos positivos.
+const usableMetric = (t: Trait<number>): number | null => (t.confidence === "high" || t.confidence === "medium") ? num(usable(t)) : null;
 const from = <T,>(t: Trait<T>): "measured" | "inferred" => (t.basis === "measured" ? "measured" : "inferred");
 
 export function intentFor(i: number, total: number): z.infer<typeof SceneIntent> {
@@ -117,8 +119,8 @@ export function intentFor(i: number, total: number): z.infer<typeof SceneIntent>
 export function directionFrom(profile: StructuredStyleProfile | null, settings: Row): ProductionPlan["direction"] {
   const ov = new Set(Array.isArray(settings["user_overrides"]) ? (settings["user_overrides"] as string[]) : []);
   const p = profile;
-  const avg = p ? usable(p.metrics.avg_shot_s) : null;
-  const cpm = p ? usable(p.metrics.cuts_per_min) : null;
+  const avg = p ? usableMetric(p.metrics.avg_shot_s) : null;
+  const cpm = p ? usableMetric(p.metrics.cuts_per_min) : null;
   const measured = p ? usable(p.visual.media_rule) : null;
   // escolha explícita gravada na produção vence o padrão "mixed"
   const explicit = settings["video_only"] === true || settings["media_rule"] === "video_only" ? "video_only" : settings["image_only"] === true || settings["media_rule"] === "image_only" ? "image_only" : null;
@@ -158,7 +160,7 @@ function directionOf(d: SceneDirective, intent: PlanScene["intent"], want: PlanS
 
 function sceneFrom(sc: SceneRow, i: number, total: number, dir: ProductionPlan["direction"], prev?: PlanScene, d?: SceneDirective): PlanScene {
   // escolha manual nunca é sobrescrita por rotina automática
-  if (prev?.media.manual_lock) return { ...prev, idx: sc.idx, narration: sc.narration ?? prev.narration };
+  if (prev?.media.manual_lock) return { ...prev, idx: sc.idx, narration: sc.narration ?? prev.narration, sfx: dir.sfx_policy.value === "off" ? null : prev.sfx };
   const intent = d ? intentOfBeat(d.beat, intentFor(i, total)) : prev?.direction ? prev.intent : intentFor(i, total);
   const want = intent === "hook" ? (dir.hook_media.value === "video" ? "video" : "any") : dir.media_rule.value === "image_only" ? "image" : dir.media_rule.value === "video_only" ? "video" : "any";
   const trans = dir.transitions.value;
