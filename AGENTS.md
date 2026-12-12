@@ -37,3 +37,5 @@
 - YouTube candidate eligibility uses contextual whole-identity aliases plus work/universe/action metadata in selection_rules; selection.visual_verified stays false because metadata and signalstats cannot establish visual semantics.
 - YouTube extraction uses a pinned isolated runtime published by an atomic pointer only after yt-dlp/EJS/Deno health checks; startup never upgrades the active environment or reinstalls all dependencies.
 - International scene queries translate a bounded visual vocabulary and preserve scene identities/years; unknown prose is not silently treated as translated English.
+
+- Script generation and its single expansion reuse the same complete creative request; oversized DNA is rejected before AI, never sliced — prevents identity loss across calls.

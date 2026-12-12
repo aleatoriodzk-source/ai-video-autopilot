@@ -220,6 +220,21 @@ export async function runPostKit(db: DB, userId: string, productionId: string) {
   return data;
 }
 
+/** Never cut creative instructions mid-field; refuse oversized context before calling AI. */
+function scriptDnaContext(raw: unknown): string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
+  const source = raw as Record<string, unknown>;
+  const priority = ["niche", "subniche", "audience", "promise", "hook", "structure", "narration", "retention", "open_loops", "cta", "do_list", "dont_list", "replication"];
+  const ordered = Object.fromEntries([...priority.filter((key) => key in source), ...Object.keys(source).filter((key) => !priority.includes(key))].map((key) => [key, source[key]]));
+  const text = JSON.stringify(ordered);
+  if (text.length > 60000) throw new Error("DNA excede o orçamento de contexto de 60000 caracteres. Nenhum campo foi descartado; reduza a referência antes de gerar.");
+  return `\nDNA DO FORMATO DE REFERÊNCIA (conteúdo 100% novo, sem copiar falas): ${text}`;
+}
+
+function validScriptRate(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value < 4.5;
+}
+
 export async function runScript(db: DB, userId: string, productionId: string, jobId: string | null, chosenTopic?: string) {
   const { p, report } = await productionContext(db, productionId);
   const s = await guardBudget(db, userId, jobId, null);
@@ -228,10 +243,10 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
   if (!topic.trim()) throw new Error("Defina ou escolha um tema antes de gerar o roteiro");
   const style = p.style_profiles?.profile as StyleProfile | undefined;
   const ps = (p.settings ?? {}) as Record<string, unknown>;
-  const meas = (report as { measured?: { avg_duration_s?: number; words_per_second?: number | null } } | null)?.measured;
+  const meas = (report as { measured?: { avg_duration_s?: number; words_per_second?: number | null; confidence?: string } } | null)?.measured;
   // No length chosen by the user: copy the real average length of the reference videos.
   const target = effectiveTargetSeconds(p.aspect, ps["target_seconds"] ?? meas?.avg_duration_s);
-  const dna = (dnaOf(report) ?? {}) as { replication?: { media_rule?: string; scene_seconds?: number; voice_rate_percent?: number; caption_color?: string; script_skeleton?: string[]; hook_anatomy?: string } };
+  const dna = (dnaOf(report) ?? {}) as { replication?: { media_rule?: string; scene_seconds?: number; voice_rate_percent?: number; caption_color?: string; script_skeleton?: string[]; hook_anatomy?: string }; narration?: { words_per_second?: number | null } };
   const rep = dna.replication ?? {};
   const measured = Number(rep.scene_seconds) > 0 ? Number(rep.scene_seconds) : null;
   // Reference pacing wins: a 0.9s-per-cut reference means ~1.5-2s narrated micro-scenes (one clip can carry 1-2 cuts).
@@ -239,10 +254,15 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
   // Speed cap: at most 1 narrated scene per 4s (60s => 15 scenes); the agent adds the reference cut rhythm inside each clip (cut_seconds).
   const autoCap = Math.max(4, Math.round(target / 4));
   const sceneCount = ps["scene_count"] ? Math.min(300, Math.max(2, Number(ps["scene_count"]))) : refScene ? Math.min(autoCap, Math.max(4, Math.round(target / refScene))) : Math.min(300, Math.max(4, Math.round(target / 6)));
-  const wps = meas?.words_per_second && meas.words_per_second > 1 && meas.words_per_second < 4.5 ? meas.words_per_second : WORDS_PER_SECOND;
-  // Fixed rule: shorts never under 60s => at least 200 words, at most 230 (fast voices + tight cuts).
+  const explicitRate = ps["words_per_second"];
+  // Legacy aggregate metrics have no confidence field; explicit low/unknown confidence is not reliable.
+  const aggregateReliable = meas?.confidence == null || meas.confidence === "high" || meas.confidence === "medium";
+  const wps = validScriptRate(explicitRate) ? explicitRate
+    : aggregateReliable && validScriptRate(meas?.words_per_second) ? meas.words_per_second
+    : validScriptRate(dna.narration?.words_per_second) ? dna.narration.words_per_second : WORDS_PER_SECOND;
+  // Keep the requested duration (including the existing 60s short minimum), not an artificial word cap.
   const short = isShortAspect(p.aspect);
-  const words = short ? Math.min(230, Math.max(200, Math.round(target * wps))) : Math.round(target * wps);
+  const words = Math.round(target * wps);
   const ready = String(ps["ready_script"] ?? "").trim();
   const dnaText = JSON.stringify(dnaOf(report) ?? "").toLowerCase();
   const videoOnly = ps["media_rule"] === "video_only" || (ps["media_rule"] !== "mixed" && (rep.media_rule === "video_only" || /(somente|apenas|só) (v[ií]deos|clipes)|video_only|sem fotos|cenas de filme|clipes de filme|trailer|gameplay/.test(dnaText)));
@@ -256,16 +276,21 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
   const principles = retrievePrinciples((kRows ?? []) as Principle[], { userId, referenceId: p.reference_id ?? null, format: short ? "short" : "long", niche, platform: short ? "shorts" : "youtube_long" });
   const knowledgeText = principlesPrompt(principles) +
     "\nDIREÇÃO POR CENA (obrigatório): beat = função narrativa da cena (hook, curiosity_loop, build, tension, reveal, payoff, cta) seguindo a estrutura da referência; energy = 1 a 5; action = a ação concreta que o sujeito real faz na imagem; sound_direction = som da cena dentro do padrão sonoro da referência (ex.: 'só música sob a fala', 'impacto curto na revelação').";
-  let { data, usage } = await ai<ScriptOut>({
+  const creativeContext = scriptDnaContext(dnaOf(report)) +
+    `\nRESTRIÇÕES E PREFERÊNCIAS EXPLÍCITAS DO USUÁRIO: ${JSON.stringify(ps)}` +
+    `\nMETAS: duração ${target}s; cadência ${wps} palavras/s; ${words} palavras; ${sceneCount} cenas. Fallback sem cadência válida: ${WORDS_PER_SECOND} palavras/s.` +
+    `\nPerfil de estilo (preserve confiança e evidência, não trate inferências como fatos): ${JSON.stringify(style ?? "não definido")}` + knowledgeText +
+    "\nPRIORIDADE CRIATIVA: restrições explícitas do usuário > DNA identificado > sugestões gerais. Tom, pessoa verbal, vocabulário, tamanho das frases, ritmo, hook, estrutura, retenção, open loops, CTA e som seguem a referência. Campos ausentes ou ambíguos são desconhecidos: não invente uma identidade. Sem evidência de impacto, abertura agressiva ou loop infinito, não os imponha. SFX desligados pelo usuário ficam vazios. O relatório bruto fora do DNA não é transmitido; nenhum campo do DNA foi omitido.";
+  if (creativeContext.length > 80000) throw new Error("Contexto criativo excede 80000 caracteres; nenhuma instrução foi truncada. Reduza os dados antes de gerar.");
+  const request = {
     system:
-      "Escreva sempre em português do Brasil. Não invente números nem datas. Nunca cite desenhos/animações/jogos nos visual_query: só filmes e séries live action." +
-      " Estilo canal dark: narrativo, visceral, rápido, com nomes próprios reais, sem tom acadêmico, sem ressalvas e sem pontos finais a cada 3 palavras (use vírgulas para fluir a narração)." +
-      " Você é um roteirista profissional de canais virais do YouTube brasileiro. Escreve como gente fala: frases curtas, ritmo, curiosidade, viradas e exemplos concretos. Proibido: clichês ('você sabia que', 'neste vídeo', 'fique até o final', 'incrível', 'nos dias de hoje'), frases vazias, repetição de ideias, enrolação, fatos inventados ou números sem base. Cada cena precisa entregar uma informação nova ou avançar a história.",
+      "Escreva sempre em português do Brasil. Não invente números, datas ou fatos. Você é um roteirista profissional: produza conteúdo original dentro da identidade da referência, nunca copie frases. " +
+      "Não imponha tom visceral, velocidade, frases curtas, agressividade ou sons. Siga o contexto criativo e as restrições do usuário; características ausentes ou ambíguas não autorizam inventar estilo. Cada cena deve avançar o conteúdo sem repetição.",
     user:
       (ready
         ? `O usuário JÁ ESCREVEU o roteiro abaixo. Sua tarefa é só DIVIDIR em cenas e planejar o visual. Copie a narração PALAVRA POR PALAVRA, na mesma ordem, sem resumir, cortar, reescrever ou acrescentar nada (apenas escreva números por extenso e remova emojis/símbolos para a voz). O title deve ser exatamente: "${topic}". Formato ${p.aspect}.\nROTEIRO DO USUÁRIO:\n${ready.slice(0, 40000)}\n`
         : `Escreva um roteiro completo para narração em PT-BR sobre: "${topic}". Mantenha o tema exatamente como o usuário pediu (não troque o ângulo, ex.: 'curiosidades' continua sendo curiosidades).` +
-          `\nDuração alvo: ${Math.round(target / 60 * 10) / 10} min (~${target}s), com aproximadamente ${words} palavras no total. Respeite essa extensão — não encurte.${short ? " OBRIGATÓRIO: entre 200 e 230 palavras de narração no total (o vídeo nunca pode ter menos de 60 segundos)." : ""} Formato ${p.aspect}.`) +
+          `\nDuração alvo: ${Math.round(target / 60 * 10) / 10} min (~${target}s), com aproximadamente ${words} palavras no total. Respeite essa extensão — não encurte.${short ? " O vídeo nunca pode ter menos de 60 segundos; respeite a cadência e o orçamento de palavras indicado." : ""} Formato ${p.aspect}.`) +
       (Array.isArray(ps["lab_formula"]) && (ps["lab_formula"] as unknown[]).length ? `\nFÓRMULA DO LABORATÓRIO (obrigatória, copie a estrutura e troque só o tema): ${(ps["lab_formula"] as unknown[]).map(String).join(" | ")}${ps["lab_hook"] ? `. Gancho modelo: ${String(ps["lab_hook"])}` : ""}` : "") +
       (imageOnly ? "\nREGRA DE MÍDIA: o canal de referência usa FOTOS e IMAGENS DE ARQUIVO com zoom suave. Cada visual_query deve pedir uma FOTO real e específica do que a frase cita (pessoa, objeto, jornal, lugar), ex.: 'Getúlio Vargas foto 1950', nunca cena de filme ou clipe." : "") +
       (videoOnly ? "\nREGRA DE MÍDIA: este nicho usa SOMENTE VÍDEOS em movimento (cenas de filmes, trailers, gameplay, clipes). Cada visual_query deve descrever uma CENA EM MOVIMENTO do assunto, ex.: 'Thor Ragnarok lightning fight scene', 'Thor hammer Mjolnir summon scene'. Nunca peça foto, pôster ou imagem parada." : "") +
@@ -280,42 +305,34 @@ export async function runScript(db: DB, userId: string, productionId: string, jo
       "\nPROIBIDO CLICHÊ DE IA: nunca use 'você não vai acreditar', 'prepare-se', 'neste vídeo', 'vamos descobrir', 'algo incrível', 'mistério', 'jornada', 'impressionante', 'no mundo de', 'mas não para por aí', 'fique até o final'. Cada frase traz um fato concreto (nome, número, data ou acontecimento). Use os MESMOS conectivos e a mesma quantidade de palavras por cena que a transcrição da referência." +
       "\nPROIBIDO clichê de IA: 'você não vai acreditar', 'neste vídeo', 'prepare-se', 'incrível jornada', frases de enchimento. Cada frase traz um fato." +
       (target > 180 ? "\nComo é um vídeo longo, organize em capítulos claros e use transições faladas entre eles." : "") +
-      (ps["style"] === "youtube"
-        ? "\nESTILO YOUTUBE LONGO (documentário): narrativa envolvente com começo, meio e fim, cenas de 5 a 9 segundos, explicações com exemplos, curiosidade construída aos poucos, loops abertos que só fecham mais adiante, transições suaves (fade), movimentos de câmera lentos."
-        : ps["style"] === "tiktok"
-          ? "\nESTILO TIKTOK/SHORTS (dopamina): gancho brutal na primeira frase (até 8 palavras), frases curtíssimas, cenas de 1,5 a 3 segundos, uma virada surpreendente a cada 2 ou 3 cenas, zero introdução, legendas de impacto, sugira efeitos sonoros (whoosh, impacto, riser) nos cortes." +
-            (ready ? "" : "\nLOOP INFINITO (obrigatório): a última cena NÃO tem CTA nem despedida e termina com uma frase incompleta que se completa com a PRIMEIRA frase do roteiro (ex.: última 'E é exatamente por isso que...' + primeira 'ninguém consegue sair dessa ilha.'). Lida em sequência, última → primeira deve soar como uma frase só, para o vídeo recomeçar sem a pessoa perceber. Na última cena use pause_after_ms 0 e transition 'cut'.")
-          : "") +
+      (ps["style"] ? `\nFormato preferido pelo usuário: ${String(ps["style"])}. Não deduza personalidade, sons ou ritmo só pelo nome do formato.` : "") +
       "\nFRASE COMPLETA POR CENA (obrigatório): cada cena tem uma oração inteira com sentido próprio; nunca corte uma frase no meio entre duas cenas." + "\nPara cada cena: narração; legenda curta (até 6 palavras, o essencial da fala); descrição visual CONTEXTUAL do que deve aparecer; visual_query com 2-5 termos concretos (em INGLÊS para assuntos internacionais; em PORTUGUÊS com os nomes reais quando o assunto for brasileiro — novelas, TV, famosos, política, futebol do Brasil, ex.: 'Faustão Domingão Globo 1995', 'Regina Duarte novela Roque Santeiro'); pausa após (ms); efeito sonoro sugerido ou ''; movimento e transição." +
       "\nÂNCORA NO PROTAGONISTA (obrigatório): todo visual_query PRECISA conter o nome real da pessoa, personagem, lugar ou obra de que a cena fala (ex.: 'Ana Hickmann mansão Itu', 'Rodrigo Faro jovem início carreira'). PROIBIDO metáforas e objetos genéricos (câmera, microfone, avião, dinheiro, escritório, TV antiga, logotipo, mercado) sem o nome do protagonista." +
       "\nREGRA DA visual_query: SEMPRE use o NOME PRÓPRIO do assunto real (personagem, filme, pessoa, marca, lugar, evento, ano) — ex.: 'Spider-Man 2002 movie scene', 'Iron Man 2008 suit up', 'Wolverine Deadpool fight', 'Marvel comics 1990s'. PROIBIDO pedir entrevista, podcast, cortes ou react (vêm com legenda queimada): peça cena de filme, série, trailer, jogo oficial ou matéria de arquivo. NUNCA metáforas genéricas de banco de imagem (escritório, dinheiro, cofre, calculadora, pessoas andando). Se a fala é abstrata (dívida, crise, risco), mostre o personagem/filme/pessoa de que ela fala. A descrição visual também deve citar esse assunto, sem detalhes exigentes. FIDELIDADE À FALA: quando a narração cita um OBJETO, LUGAR ou MOMENTO específico (uma placa, um memorial, uma cena pós-créditos, um contrato, uma entrevista), a visual_query daquela cena deve buscar EXATAMENTE isso junto do nome próprio (ex.: 'Avengers Endgame Tony Stark memorial plaque'), nunca uma cena genérica do personagem." +
       "\nREGRAS DA NARRAÇÃO (será lida por voz sintética): só texto corrido falado. PROIBIDO emojis, símbolos (§ ¶ * # _ / % & + =), markdown, aspas decorativas, rubricas entre parênteses ou colchetes como (pausa) ou [música], e siglas soletradas. Escreva números, porcentagens e valores por extenso (ex.: 'vinte e cinco por cento', 'mil e quinhentos'). Evite palavras em inglês na narração." +
       "\nEm references, liste cada afirmação factual e como verificá-la (fonte primária sugerida). Não invente URLs." +
       (rep.script_skeleton?.length && !ready ? `\nESQUELETO DA REFERÊNCIA (siga esta sequência de funções das frases, com conteúdo novo): ${rep.script_skeleton.join(" → ")}` : "") +
-      (rep.hook_anatomy ? `\nANATOMIA DO GANCHO DA REFERÊNCIA (replique a mecânica nos 3 primeiros segundos): ${rep.hook_anatomy}` : "") +
-      "\nGANCHO VISUAL (obrigatório): a cena 1 dura no máximo 2,5 s e é uma QUEBRA DE PADRÃO — sua visual_query pede o momento de MAIOR impacto do tema (close de expressão extrema, transformação, explosão, golpe, revelação), nunca personagem parado, plano aberto calmo ou introdução. A frase da cena 1 abre uma lacuna de curiosidade (não entrega a resposta). Efeito sonoro da cena 1: um único impacto grave seco; sem whoosh nem riser. A resposta do gancho só aparece no fim (loop aberto)." +
-      (short && !ready && ps["style"] !== "tiktok" ? "\nLOOP INFINITO (Shorts): a última frase da última cena termina em aberto e se emenda gramaticalmente na PRIMEIRA frase da cena 1 (ex.: termina em 'e foi exatamente por isso que' e o vídeo recomeça com o gancho), sem repetir as palavras do gancho." : "") +
+      (rep.hook_anatomy ? `\nANATOMIA DO GANCHO DA REFERÊNCIA (respeite a mecânica e a duração identificadas): ${rep.hook_anatomy}` : "") +
+      "\nGANCHO VISUAL: siga a anatomia, duração e intensidade identificadas na referência; sem evidência, não imponha explosões, impacto sonoro, abertura agressiva ou resposta adiada. SFX e pausas seguem o DNA e as preferências explícitas." +
       "\nGANCHO FIEL (obrigatório): a PRIMEIRA frase da cena 1 deve seguir literalmente o molde da primeira frase do DNA da referência (first_line / modelos com [TEMA]), trocando só o tema. Não invente outra introdução." +
       "\nESTRUTURA DA REFERÊNCIA (obrigatório): copie exatamente a arquitetura do canal de referência. Se o canal promete lista no gancho ('Top 5...') mas desenvolve UM único caso, faça igual: gancho com a lista e o vídeo inteiro sobre um único protagonista, com profundidade. Só divida entre vários personagens se a referência claramente fizer isso. Toda visual_query deve conter o nome do protagonista da cena." +
       "\nORDEM DA visual_query (obrigatório): [PERSONAGEM/PESSOA] + [AÇÃO/TRAJE/OBJETO] + [OBRA/EVENTO], sem anos. Ex.: 'Spider-Man battle Endgame', 'Peter Parker homemade suit Civil War'. Nunca comece pelo nome do filme ou de outro personagem." +
-      (measured ? `\nRITMO MEDIDO NA REFERÊNCIA: um corte a cada ${measured}s. Cenas curtas, uma ideia por cena, sem pausas longas (pause_after_ms entre 0 e 150).` : "") +
-      (dnaOf(report) ? `\nDNA DO FORMATO DE REFERÊNCIA (siga o gancho, a estrutura com as porcentagens, o jeito de narrar, a retenção e o CTA — com conteúdo 100% novo, sem copiar falas): ${JSON.stringify(dnaOf(report)).slice(0, 8000)}` : "") +
-      `\nPerfil de estilo: ${JSON.stringify(style ?? "não definido")}` + knowledgeText +
-      `\nResumo do canal: ${JSON.stringify(report ?? "não disponível").slice(0, 12000)}`,
+      (measured ? `\nRITMO MEDIDO NA REFERÊNCIA: um corte a cada ${measured}s; não confunda intervalo de corte com velocidade de fala ou duração de pausas.` : "") + creativeContext,
     schemaName: "script",
     schema: scriptSchema,
-  });
+  };
+  let { data, usage } = await ai<ScriptOut>(request);
   await recordTextUsage(db, userId, s, usage, "roteiro", jobId, productionId);
   // One repair only; retain the completed first generation if repair fails.
-  data = await refineScriptOnce(data, !ready && (countWords(data.scenes) < words * 0.9 || (short && countWords(data.scenes) < 200)), async (current) => {
+  data = await refineScriptOnce(data, !ready && (countWords(data.scenes) < words * 0.9 || (short && countWords(data.scenes) < Math.round(60 * wps))), async (current) => {
     const have = countWords(current.scenes);
     const r = await ai<ScriptOut>({
-      system: ETHICS + " Você é um roteirista profissional. Mantém o tom, o gancho e a estrutura, e só acrescenta conteúdo novo, concreto e verdadeiro.",
+      system: request.system,
       user:
         `Este roteiro ficou CURTO: tem ${have} palavras de narração, mas precisa ter cerca de ${words} palavras (~${target}s de fala). ` +
         `Reescreva-o completo com essa extensão: aprofunde as cenas existentes${sceneCount ? ` mantendo EXATAMENTE ${sceneCount} cenas` : " e adicione cenas novas com informações novas"}. ` +
         "Mantenha todas as regras de narração (sem emojis, símbolos, rubricas; números por extenso), visual_query concreta (inglês para assunto internacional, português com nomes reais para assunto brasileiro) e o mesmo formato.\n\nROTEIRO ATUAL (JSON):\n" +
-        JSON.stringify(current).slice(0, 60000),
+        JSON.stringify(current) + "\nCONTEXTO ORIGINAL (continua obrigatório na ampliação):\n" + request.user,
       schemaName: "script",
       schema: scriptSchema,
     });

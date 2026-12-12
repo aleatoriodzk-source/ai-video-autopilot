@@ -22,14 +22,14 @@ const dna = {
 };
 type CaptureOptions = {
   report?: unknown; profile?: unknown; settings?: Record<string, unknown>;
-  referenceId?: string | null; repair?: boolean;
+  referenceId?: string | null; repair?: boolean; aspect?: string;
 };
 
 async function capture(options: CaptureOptions = {}) {
   const queries: { table: string; filters: [string, unknown][] }[] = [];
   const report = "report" in options ? options.report : { format_dna: dna, measured: { avg_duration_s: 120, words_per_second: 1.8 } };
   const referenceId = "referenceId" in options ? options.referenceId : "ref-A";
-  const production = { id: "production-A", topic: "A independência do Brasil", aspect: "16:9", reference_id: referenceId,
+  const production = { id: "production-A", topic: "A independência do Brasil", aspect: options.aspect ?? "16:9", reference_id: referenceId,
     settings: options.settings ?? {}, style_profiles: { profile: options.profile ?? { tone: "calmo", cta_style: "sem CTA" } } };
   const db = { from(table: string) {
     const query = { table, filters: [] as [string, unknown][] }; queries.push(query);
@@ -113,7 +113,7 @@ describe("DNA: transmissão real até o pedido de geração", () => {
   });
 });
 
-describe("requisitos de fidelidade: falhas devem permanecer visíveis, sem corrigir produção", () => {
+describe("regressões de fidelidade: cinco falhas corrigidas e limites explícitos", () => {
   it("DNA calmo não deveria receber uma personalidade genérica visceral obrigatória", async () => {
     expect((await capture()).first.system).not.toContain("narrativo, visceral, rápido");
   });
@@ -131,6 +131,55 @@ describe("requisitos de fidelidade: falhas devem permanecer visíveis, sem corri
   it("cadência declarada no DNA deveria valer quando não há medida agregada", async () => {
     const { first } = await capture({ report: { format_dna: dna }, settings: { target_seconds: 120 } });
     expect(first.user).toContain("216 palavras");
+  });
+});
+
+describe("cadência, contexto compartilhado e conflitos", () => {
+  it.each([null, -1, 0, Infinity, NaN, "rápido"])("ignora cadência agregada inválida: %s", async (rate) => {
+    const { first } = await capture({ report: { format_dna: dna, measured: { words_per_second: rate } }, settings: { target_seconds: 120 } });
+    expect(first.user).toContain("216 palavras");
+  });
+  it("cadência explícita vence medida agregada e DNA sem mudar duração", async () => {
+    const { first } = await capture({ settings: { words_per_second: 3, target_seconds: 120 } });
+    expect(first.user).toContain("360 palavras"); expect(first.user).toContain("~120s");
+  });
+  it("medida agregada confiável vence cadência do DNA", async () => {
+    const { first } = await capture({ report: { format_dna: dna, measured: { words_per_second: 2, confidence: "high" } }, settings: { target_seconds: 120 } });
+    expect(first.user).toContain("240 palavras");
+  });
+  it("medida de baixa confiança cede ao DNA", async () => {
+    const { first } = await capture({ report: { format_dna: dna, measured: { words_per_second: 3, confidence: "low" } }, settings: { target_seconds: 120 } });
+    expect(first.user).toContain("216 palavras");
+  });
+  it("fallback finito é explicitamente documentado quando não há cadência válida", async () => {
+    const { first } = await capture({ report: { format_dna: { narration: { words_per_second: -1 } } }, settings: { words_per_second: Infinity, target_seconds: 120 } });
+    expect(first.user).toContain("300 palavras"); expect(first.user).toContain("Fallback sem cadência válida: 2.5");
+  });
+  it("Short respeita duração solicitada sem teto artificial de palavras", async () => {
+    const { first } = await capture({ aspect: "9:16", settings: { target_seconds: 120, words_per_second: 3 } });
+    expect(first.user).toContain("360 palavras"); expect(first.user).toContain("~120s");
+    expect(first.user).not.toContain("entre 200 e 230");
+  });
+  it("revisão preserva contexto integral, restrições, métricas e SFX off", async () => {
+    const { first, second } = await capture({ repair: true, settings: { sfx: false, target_seconds: 120 } });
+    expect(second?.system).toBe(first.system); expect(second?.user).toContain(first.user);
+    expect(second?.user).toContain('"sfx":false'); expect(second?.user).toContain("SFX desligados pelo usuário ficam vazios");
+  });
+  it("formato TikTok não impõe dopamina, impacto ou loop ao DNA calmo", async () => {
+    const { first } = await capture({ settings: { style: "tiktok" } });
+    expect(first.user).not.toContain("gancho brutal"); expect(first.user).not.toContain("LOOP INFINITO (obrigatório)");
+    expect(first.user).toContain("calmo e documental");
+  });
+  it("mantém campos essenciais depois de vocabulário extenso", async () => {
+    const full = { ...dna, subniche: "memória social", do_list: ["REGRA_POSITIVA"], dont_list: ["REGRA_NEGATIVA"], narration: { ...dna.narration, vocabulary: "x".repeat(13000) } };
+    const { first } = await capture({ report: { format_dna: full } });
+    for (const value of ["memória social", "REGRA_POSITIVA", "REGRA_NEGATIVA", "resposta no desfecho", "sem CTA", "consequência"]) expect(first.user).toContain(value);
+  });
+  it("referências diferentes não compartilham contexto entre chamadas", async () => {
+    await capture(); mocks.ai.mockClear();
+    const { first, queries } = await capture({ referenceId: "ref-B", report: { format_dna: { narration: { tone: "humor seco" } } } });
+    expect(first.user).toContain("humor seco"); expect(first.user).not.toContain("calmo e documental");
+    expect(queries.find((q) => q.table === "analyses")?.filters).toContainEqual(["reference_id", "ref-B"]);
   });
 });
 

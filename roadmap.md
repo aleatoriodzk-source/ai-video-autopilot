@@ -77,3 +77,9 @@ Rodadas diárias às 21h (horário de Brasília).
 - [ ] Homologação física Windows e retomada da produção real — depende do computador do usuário.
 - Limite: cadastro remoto com resposta perdida é reconciliado quando há exatamente um asset correspondente no bundle; sem confirmação visível não há garantia de exactly-once da API existente, embora a mídia selecionada seja preservada.
 - Inteligência visual e direção criativa ficam para sessões posteriores; sem mudanças em outros subsistemas.
+
+## Roteirista — correção restrita do DNA
+- [x] Remover imposições genéricas, transmitir DNA sem truncamento e reutilizar contexto na ampliação.
+- [x] Cadência explícita > agregado confiável > DNA > fallback; preservar duração solicitada.
+- [x] Regressões isoladas sem IA paga nem banco real.
+- [ ] Homologação criativa com diferentes referências — depende de autorização para gerações reais e avaliação humana.
