@@ -180,6 +180,8 @@ def local_frames(path: Path, n: int = 4):
 
 def vision_ok(runner, job, path: Path, sc: dict, prod: dict) -> bool:
     """Pede para a IA olhar a mídia baixada e confirmar se mostra o assunto da cena. Se a conferência falhar, aceita (não trava o vídeo)."""
+    if (job.get("payload") or {}).get("pilot_mode") is True:
+        return False  # piloto não chama Vision; verificação técnica não é prova semântica
     if not runner.cfg.get("check_images", True):
         return True
     sc["_checks"] = sc.get("_checks", 0) + 1
@@ -1061,15 +1063,17 @@ def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
                 break
             if not c:
                 break
-            _tl = (c.get("title") or "").lower()
-            _nm = [n for n in dict.fromkeys(proper_names(q)) if len(n) > 2]
-            # Título já cita o personagem da busca: aprova direto (sem tribunal de 1 frame).
-            if not (_nm and any(n in _tl for n in _nm)) and not vision_ok(runner, job, vout, sc, prod):
+            if not _video_ok(vout):
                 continue
+            # Metadados e sinal técnico só elegem candidatos, nunca comprovam personagem/ação.
+            selection = {**(c.get("selection") or {}), "visual_verified": False,
+                         "review_status": "pending", "reason": "metadata_eligible_not_visual_approval"}
             lic = "Trecho curto do TikTok — uso transformativo/comentário; verifique antes de monetizar" if name == "tiktok" else "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar"
             aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": name, "source_url": c["page"],
-                                  "license": lic, "attribution": f"{c['channel']} — {c['title']}"[:200], "local_path": str(vout), "description": q})["id"]
-            return {"id": aid, "key": c["id"]}
+                                  "license": lic, "attribution": f"{c['channel']} — {c['title']}"[:200], "local_path": str(vout), "description": q,
+                                  "meta": {"selection": selection}})["id"]
+            runner.log(job, f"cena {sc['idx'] + 1}: vídeo candidato, pendente de revisão visual humana", "warn", "visuals")
+            return {"id": aid, "key": c["id"], "selection": selection}
     vout.unlink(missing_ok=True)
     if strict_video:
         runner.log(job, f"cena {sc['idx'] + 1}: no_video_found — DNA video_only proíbe foto; cena vai para revisão", "warn", "visuals")
@@ -1468,18 +1472,15 @@ def _master_clip(runner, job, m: dict, sc: dict, vout: Path, prod: dict) -> dict
         vout.unlink(missing_ok=True)
         _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(src),
                         "-t", f"{need:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
-        # vídeo base escolhido por você: não passa pela recusa da IA
-        # Catálogo do mestre: depois de 2 tomadas aprovadas da mesma fonte, confia nela (sem nova checagem da IA).
-        trust = m.setdefault("trust", {})
-        ok = vout.exists() and vout.stat().st_size > 20000 and (
-            m.get("user") or trust.get(str(src), 0) >= 2 or vision_ok(runner, job, vout, sc, prod))
+        # Nem escolha da fonte nem histórico comprovam o conteúdo desta tomada.
+        ok = _video_ok(vout)
         if ok:
-            with _SELECTION_LOCK:
-                trust[str(src)] = trust.get(str(src), 0) + 1
+            selection = {"visual_verified": False, "review_status": "pending",
+                         "reason": "master_clip_not_visual_approval"}
             if m.get("user") or m.get("auto"):
                 i = int(Path(src).stem.split("_")[-1])
-                return {"id": f"base{i}:{start:.1f}", "page": m["links"][i]}
-            return {"id": f"master:{m['vid']}:{start:.1f}", "page": f"https://www.youtube.com/watch?v={m['vid']}&t={int(start)}"}
+                return {"id": f"base{i}:{start:.1f}", "page": m["links"][i], "selection": selection}
+            return {"id": f"master:{m['vid']}:{start:.1f}", "page": f"https://www.youtube.com/watch?v={m['vid']}&t={int(start)}", "selection": selection}
     return None
 
 
@@ -1547,7 +1548,13 @@ def pick_visuals(runner, job, ctx) -> None:
             sc["_plan_choice"] = ch
     plan_opts: dict = {}
     plan_lock = threading.Lock()
-    checkpoints = {sc["id"]: SceneCheckpoint(ctx, sc, valid) for sc in ctx["scenes"]}
+    checkpoints = {sc["id"]: SceneCheckpoint(ctx, sc, lambda path, sc=sc:
+                   valid(path) and (path.suffix == ".mp4" or not dna_video_only(sc, prod))) for sc in ctx["scenes"]}
+    def require_visual_review():
+        unverified = [sc["idx"] + 1 for sc in ctx["scenes"] if sc.get("status") == "needs_review"]
+        if unverified:
+            raise media.MediaError("Etapa 5 aguardando revisão visual humana: cenas " +
+                                   ", ".join(map(str, unverified)) + "; candidatos não comprovam personagem/ação.")
     pending = []
     for sc in ctx["scenes"]:
         cp = checkpoints[sc["id"]]
@@ -1567,6 +1574,7 @@ def pick_visuals(runner, job, ctx) -> None:
     reused = completed[0]
     if not pending:
         runner.update(job, wait_reason=f"Mídia: {total}/{total} concluídas; {reused} reaproveitadas; 0 falhas")
+        require_visual_review()
         return
     needs_selection = any(checkpoints[sc["id"]].recover(ctx["assets"]) is None for sc in pending)
     links = [u for u in ((prod.get("settings") or {}).get("source_urls") or []) if u][:2] if needs_selection else []
@@ -1598,6 +1606,8 @@ def pick_visuals(runner, job, ctx) -> None:
         if manual or mine:
             path = manual or mine["storage_path"]
             kind = "image" if str(path).lower().endswith((".jpg", ".jpeg", ".png", ".webp")) else "video"
+            if kind == "image" and dna_video_only(sc, prod):
+                raise NoMedia(f"cena {sc['idx'] + 1}: no_video_found — DNA video_only proíbe fotografia manual")
             target = out if kind == "image" else work / f"vid_{sc['idx']:03d}.mp4"
             url = runner.api.call("download_url", path=path)["url"]
             _download(url, target)
@@ -1633,13 +1643,16 @@ def pick_visuals(runner, job, ctx) -> None:
             if c:
                 aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube", "source_url": c["page"],
                                       "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
-                                      "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(work / f"vid_{sc['idx']:03d}.mp4"), "description": q0})["id"]
+                                      "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(work / f"vid_{sc['idx']:03d}.mp4"), "description": q0,
+                                      "meta": {"selection": c["selection"]}})["id"]
                 chosen = {"id": aid, "key": c["id"]}
                 runner.log(job, f"cena {sc['idx'] + 1}: trecho do vídeo-mestre", step="visuals")
         if not chosen and (is_pop(q0, topic) or image_only):
             # Cultura pop / filmes / famosos: bancos de estoque não têm isso — vai direto no YouTube e na web.
             chosen = _web_pick(runner, job, q0, work, sc, prod, recent, window, yt_used)
         for src in ([] if chosen else s["visuals"]["prefer"]):
+            if dna_video_only(sc, prod):
+                continue  # fontes restantes são fotografias; vídeos já foram pesquisados acima
             if src == "upload" and uploads:
                 # Acervo: prefere uma mídia sua que combine com o assunto da cena; se nenhuma combinar, usa outra ainda não usada.
                 q_lib = sc.get("visual_query") or sc.get("visual_description") or sc["narration"][:60]
@@ -1697,7 +1710,7 @@ def pick_visuals(runner, job, ctx) -> None:
                 # Openverse/Flickr traz bichos e fotos amadoras: nunca para filmes, séries, novelas ou famosos.
                 q = sc.get("visual_query") or sc["narration"][:60]
                 chosen = _open_pick(runner, job, q, work, sc, prod, recent, window, open_order(q, prod.get("topic") or ""))
-            elif src == "ai_image" and s["ai"]["allow_ai_images"]:
+            elif src == "ai_image" and s["ai"]["allow_ai_images"] and not (job.get("payload") or {}).get("pilot_mode"):
                 aspect = (prod.get("settings") or {}).get("aspect_override") or prod["aspect"]
                 nonlocal ai_used
                 with state_lock:
@@ -1723,8 +1736,8 @@ def pick_visuals(runner, job, ctx) -> None:
             vout = work / f"vid_{sc['idx']:03d}.mp4"
             _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a + 0.1:.2f}", "-i", str(msrc),
                      "-t", f"{_scene_secs(sc):.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
-            if vout.exists() and vout.stat().st_size > 20000:
-                runner.log(job, f"cena {sc['idx'] + 1}: sem fonte aprovada — usada tomada do vídeo-mestre (evita fundo neutro)", "warn", "visuals")
+            if _video_ok(vout):
+                runner.log(job, f"cena {sc['idx'] + 1}: tomada do mestre candidata — revisão visual obrigatória", "warn", "visuals")
                 aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube",
                                       "source_url": f"https://www.youtube.com/watch?v={master['vid']}&t={int(a)}",
                                       "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
@@ -1775,7 +1788,8 @@ def pick_visuals(runner, job, ctx) -> None:
         final = cp.finish(runner, job, path)
         finals[sc["idx"]] = final
         with plan_lock:
-            plan_opts[sc["idx"]] = _po.option_a(chosen["id"], "video" if final.suffix == ".mp4" else "image",
+            if sc.get("status") == "visual_ok":
+                plan_opts[sc["idx"]] = _po.option_a(chosen["id"], "video" if final.suffix == ".mp4" else "image",
                                                  chosen.get("query") or _anchor(sc), chosen.get("source") or "agente", chosen.get("url"))
         if final.suffix != ".mp4":
             with state_lock:
@@ -1797,6 +1811,8 @@ def pick_visuals(runner, job, ctx) -> None:
             except Exception as exc:
                 failures.append((sc["idx"], str(exc), isinstance(exc, NoMedia)))
                 checkpoints[sc["id"]].fail(exc)
+                runner.api.call("update_scene", scene_id=sc["id"], fields={"status": "needs_review"})
+                sc["status"] = "needs_review"
                 runner.log(job, f"cena {sc['idx'] + 1}: falha isolada — {exc}", "error", "visuals")
             else:
                 completed[0] += 1
@@ -1821,6 +1837,7 @@ def pick_visuals(runner, job, ctx) -> None:
             if sc["idx"] not in finals and sc.get("status") == "visual_ok" and path and path.is_file():
                 finals[sc["idx"]] = path
         fill_failed_scenes(runner, job, prod, ctx, checkpoints, finals, [(i, e) for i, e, _ in failures])
+    require_visual_review()
 
 
 def publish_plan_options(runner, job, prod, ctx, plan_opts, image_only):

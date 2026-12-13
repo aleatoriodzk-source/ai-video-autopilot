@@ -46,6 +46,13 @@ export const Route = createFileRoute("/api/public/agent")({
         };
 
         try {
+          // Trust only the stored, owner-checked job, never a flag supplied in this request.
+          if (body.action.startsWith("ai_") || body.action === "check_image") {
+            const job = await ownJob(body.job_id);
+            if ((job.payload as Record<string, unknown> | null)?.["pilot_mode"] === true) {
+              return json({ error: "Piloto controlado: chamadas de IA não autorizadas", blocked: true }, 403);
+            }
+          }
           const tasks = await import("@/server/tasks.server");
           switch (body.action) {
             case "heartbeat": {

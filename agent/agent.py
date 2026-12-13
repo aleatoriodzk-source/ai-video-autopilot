@@ -126,10 +126,12 @@ class Runner:
             self.log(job, f"{e}", "error", job.get("step"))
             retry = attempts < 3 and not isinstance(e, media.MediaError) and "ORÇAMENTO" not in str(e)
             payload = dict(job.get("payload") or {})
+            if payload.get("pilot_mode") is True and payload.get("stop_after") == "visuals":
+                retry = False
             if retry:
                 payload["retry_at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 60 * attempts)) + "Z"
             try:
-                self.api.call("update_job", job_id=job["id"], patch={"status": "queued" if retry else "failed", "attempts": attempts, "error": f"{e}\n{tb[-1500:]}", "payload": payload})
+                self.api.call("update_job", job_id=job["id"], patch={"status": "awaiting_review" if payload.get("pilot_mode") is True and payload.get("stop_after") == "visuals" else "queued" if retry else "failed", "attempts": attempts, "error": f"{e}\n{tb[-1500:]}", "payload": payload})
             except Exception:
                 pass
 
@@ -253,9 +255,17 @@ class Runner:
 
     # ---------- produção ----------
     def production(self, job, bundle):
+        payload = job.get("payload") or {}
+        stop_after = payload.get("stop_after")
+        done = list(job.get("completed_steps") or [])
+        if payload.get("pilot_mode") is True:
+            if stop_after != "visuals" or any(step not in done for step in STEPS[:4]):
+                raise media.MediaError("Piloto exige stop_after=visuals e etapas anteriores previamente concluídas; nenhuma geração será executada")
+        if stop_after == "visuals" and "visuals" in done:
+            self.update(job, status="awaiting_review", step="visuals", wait_reason="Etapa 5 já executada; revisão obrigatória")
+            return
         settings = self.api.call("heartbeat", info=None)["settings"]
         prod, scenes = bundle["production"], bundle.get("scenes") or []
-        done = list(job.get("completed_steps") or [])
         w, h = media.size_for((prod.get("settings") or {}).get("aspect_override") or prod["aspect"], settings["export"]["resolution"])
         work = Path(self.cfg["work_dir"]) / prod["id"]
         work.mkdir(parents=True, exist_ok=True)
@@ -290,9 +300,21 @@ class Runner:
                 continue
             self.update(job, status="running", step=step, progress=int(i * 100 / len(STEPS)), wait_reason=None)
             self.log(job, "iniciando", step=step)
-            getattr(self, f"step_{step}")(job, ctx)
+            try:
+                getattr(self, f"step_{step}")(job, ctx)
+            except Paused:
+                raise
+            except Exception as err:
+                if stop_after != step:
+                    raise
+                self.log(job, str(err), "error", step)
+                self.update(job, status="awaiting_review", error=str(err)[:4000], wait_reason="Etapa 5 incompleta; revise o diagnóstico das cenas")
+                return
             done.append(step)
             self.update(job, completed_steps=done)
+            if stop_after == step:
+                self.update(job, status="awaiting_review", wait_reason=f"Revise a etapa '{step}'; parada controlada")
+                return
             if prod["mode"] == "assisted" and step in REVIEWABLE and step != STEPS[-1]:
                 self.update(job, status="awaiting_review", wait_reason=f"Revise a etapa '{step}' no painel e aprove para continuar")
                 return

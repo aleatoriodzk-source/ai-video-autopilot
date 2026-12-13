@@ -124,12 +124,14 @@ class SceneCheckpoint:
         if path != canonical:
             # Record hash before promotion; recovery accepts either side of the atomic move.
             path.replace(canonical)
+        selection = ((self.record.get("asset") or {}).get("meta") or {}).get("selection") or {}
+        status = "needs_review" if canonical.suffix == ".mp4" and selection.get("visual_verified") is not True else "visual_ok"
         other = self.work / (f"img_{self.scene['idx']:03d}.jpg" if canonical.suffix == ".mp4"
                              else f"vid_{self.scene['idx']:03d}.mp4")
         other.unlink(missing_ok=True)
-        if self.scene.get("asset_id") != aid or self.scene.get("status") != "visual_ok":
-            runner.api.call("update_scene", scene_id=self.scene["id"], fields={"asset_id": aid, "status": "visual_ok"})
-        self.scene.update(asset_id=aid, status="visual_ok")
+        if self.scene.get("asset_id") != aid or self.scene.get("status") != status:
+            runner.api.call("update_scene", scene_id=self.scene["id"], fields={"asset_id": aid, "status": status})
+        self.scene.update(asset_id=aid, status=status)
         self.record.update(state="completed", error=None)
         self.save()
         return canonical
@@ -148,6 +150,10 @@ class SelectionApi:
         if action != "create_asset":
             return self.api.call(action, **kw)
         asset = dict(kw["asset"])
+        if asset.get("kind") == "video":
+            meta = dict(asset.get("meta") or {})
+            meta["selection"] = {**(meta.get("selection") or {}), "visual_verified": False, "review_status": "pending"}
+            asset["meta"] = meta
         path = Path(asset["local_path"])
         # Published metadata always points to the eventual canonical scene file.
         asset["local_path"] = str(self.checkpoint.work / path.name)
