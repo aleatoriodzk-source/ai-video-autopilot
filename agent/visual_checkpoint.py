@@ -73,7 +73,9 @@ class SceneCheckpoint:
     def capture(self, path, asset_id=None, asset=None):
         if not self.valid(path):
             raise RuntimeError(f"cena {self.scene['idx'] + 1}: mídia ilegível ou abaixo da resolução mínima")
-        self.record.update(state="selected", file=path.name, sha256=digest(path), asset_id=asset_id, asset=asset)
+        self.record.update(state="selected", file=path.name, sha256=digest(path), asset_id=asset_id)
+        if asset is not None:
+            self.record["asset"] = asset
         self.matches = True
         self.save()
 
@@ -106,7 +108,7 @@ class SceneCheckpoint:
                 for name in (f"vid_{self.scene['idx']:03d}.mp4", f"img_{self.scene['idx']:03d}.jpg"):
                     path = self.work / name
                     if asset.get("local_path") == str(path) and path.is_file() and self.valid(path):
-                        self.capture(path, self.scene["asset_id"])
+                        self.capture(path, self.scene["asset_id"], asset=asset)
                         return path
         return None
 

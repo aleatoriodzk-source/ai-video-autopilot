@@ -1473,7 +1473,8 @@ def _master_clip(runner, job, m: dict, sc: dict, vout: Path, prod: dict) -> dict
         _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(src),
                         "-t", f"{need:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
         # Nem escolha da fonte nem histórico comprovam o conteúdo desta tomada.
-        ok = _video_ok(vout)
+        # Elegibilidade local; o checkpoint valida a resolução antes da publicação.
+        ok = vout.exists() and vout.stat().st_size > 20000
         if ok:
             selection = {"visual_verified": False, "review_status": "pending",
                          "reason": "master_clip_not_visual_approval"}
@@ -1811,8 +1812,11 @@ def pick_visuals(runner, job, ctx) -> None:
             except Exception as exc:
                 failures.append((sc["idx"], str(exc), isinstance(exc, NoMedia)))
                 checkpoints[sc["id"]].fail(exc)
-                runner.api.call("update_scene", scene_id=sc["id"], fields={"status": "needs_review"})
                 sc["status"] = "needs_review"
+                try:
+                    runner.api.call("update_scene", scene_id=sc["id"], fields={"status": "needs_review"})
+                except Exception as publication_error:
+                    runner.log(job, f"cena {sc['idx'] + 1}: revisão não publicada — {publication_error}", "error", "visuals")
                 runner.log(job, f"cena {sc['idx'] + 1}: falha isolada — {exc}", "error", "visuals")
             else:
                 completed[0] += 1

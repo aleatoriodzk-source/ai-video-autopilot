@@ -1,6 +1,8 @@
 # Roadmap — Estúdio Inteligente (V3 + V2 + Multifaixa + Biblioteca)
 
 ## Etapa 5 — execução controlada atual (sem VIA/NLE/banco)
+- [x] Aprovação por título/histórico removida; candidatos pendentes preservados na retomada, piloto para em revisão e servidor bloqueia IA; testes locais direcionados aprovados.
+- [ ] Distribuição dessas correções no ZIP e homologação Windows — não autorizadas nesta sessão; pacote oficial permanece anterior.
 - [x] Runtime YouTube fixado, isolamento/atualização registrada e testes reproduzíveis.
 - [x] Correspondência integral de nomes, filtros de conteúdo inadequado e consultas por idioma.
 - [x] Regressões Etapa 5/plano, ZIP com paridade e relatório de instalação.

@@ -96,6 +96,11 @@ export const Route = createFileRoute("/api/public/agent")({
                   payload: z.record(z.unknown()).optional(),
                 })
                 .parse(body.patch ?? {});
+              // Agent progress cannot remove the stored pilot's safety boundaries.
+              const pilotPayload = job.payload as Record<string, unknown> | null;
+              if (pilotPayload?.["pilot_mode"] === true && p.payload) {
+                p.payload = { ...p.payload, pilot_mode: true, stop_after: pilotPayload["stop_after"] };
+              }
               // Never override a user's pause/cancel with agent progress.
               const { data: cur } = await db.from("jobs").select("status").eq("id", job.id).single();
               if (cur && ["paused", "cancelled"].includes(cur.status) && p.status && !["paused", "cancelled"].includes(p.status)) delete p.status;

@@ -5,3 +5,4 @@
 - Vertical scenes never discard a relevant 16:9 photo: over budget or in the hook it is converted to vertical over a blurred copy; the hook insists on clips (up to 5 YouTube candidates) unless the channel is image-only — the reference DNA decides media type.
 - visuals.CANCEL kills tracked child processes on pause/cancel so the next job starts at once.
 - Stage 5 publishes A/B options once per run via the agent action plan_options (agent/plan_options.py + mergeAgentOptions): A = approved media, B = cinematic edit found by metadata only (lazy download when chosen), never a duplicate of A — avoids races between scene workers and extra downloads.
+- Video metadata and master-source history only elect candidates; preserve unverified videos as needs_review across publication and recovery, and stop controlled pilots after visuals on success or failure — technical checks never prove character/action semantics.
