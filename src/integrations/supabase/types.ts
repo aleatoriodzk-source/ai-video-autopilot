@@ -852,7 +852,7 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      stage5_media_ready: { Args: { pid: string }; Returns: boolean }
     }
     Enums: {
       [_ in never]: never

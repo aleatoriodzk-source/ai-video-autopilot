@@ -101,7 +101,7 @@ class Runner:
 
     def update(self, job, **patch):
         r = self.api.call("update_job", job_id=job["id"], patch=patch)["job"]
-        if r["status"] in ("paused", "cancelled"):
+        if r["status"] in ("paused", "cancelled") or (r["status"] == "awaiting_review" and patch.get("status") in ("running", "rendering", "done")):
             raise Paused(r["status"])
         job.update(r)
         return r
@@ -131,7 +131,7 @@ class Runner:
             if retry:
                 payload["retry_at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 60 * attempts)) + "Z"
             try:
-                self.api.call("update_job", job_id=job["id"], patch={"status": "awaiting_review" if payload.get("pilot_mode") is True and payload.get("stop_after") == "visuals" else "queued" if retry else "failed", "attempts": attempts, "error": f"{e}\n{tb[-1500:]}", "payload": payload})
+                self.api.call("update_job", job_id=job["id"], patch={"status": "awaiting_review" if payload.get("pilot_mode") is True and payload.get("stop_after") == "visuals" else "queued" if retry else "awaiting_review" if job.get("step") == "visuals" else "failed", "attempts": attempts, "error": f"{e}\n{tb[-1500:]}", "payload": payload})
             except Exception:
                 pass
 
@@ -295,6 +295,9 @@ class Runner:
         except Exception as err:
             self.log(job, f"relatório do perfil v2 indisponível: {str(err)[:200]}", "warn", step="style")
 
+        if "visuals" in done and any(sc.get("status") == "needs_review" or not sc.get("asset_id") for sc in scenes):
+            done = [step for step in done if step not in STEPS[4:]]
+
         for i, step in enumerate(STEPS):
             if step in done:
                 continue
@@ -302,13 +305,15 @@ class Runner:
             self.log(job, "iniciando", step=step)
             try:
                 getattr(self, f"step_{step}")(job, ctx)
+                if step == "visuals" and any(sc.get("status") == "needs_review" or not sc.get("asset_id") for sc in ctx["scenes"]):
+                    raise media.MediaError("Etapa 5 incompleta: há cenas sem mídia aprovada; revise e retome")
             except Paused:
                 raise
             except Exception as err:
-                if stop_after != step:
+                if stop_after != step and not (step == "visuals" and isinstance(err, media.MediaError)):
                     raise
                 self.log(job, str(err), "error", step)
-                self.update(job, status="awaiting_review", error=str(err)[:4000], wait_reason="Etapa 5 incompleta; revise o diagnóstico das cenas")
+                self.update(job, status="awaiting_review", step=step, completed_steps=[x for x in done if x not in STEPS[4:]], error=str(err)[:4000], wait_reason="Etapa 5 incompleta; revise o diagnóstico das cenas")
                 return
             done.append(step)
             self.update(job, completed_steps=done)

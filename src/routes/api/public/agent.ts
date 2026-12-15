@@ -104,7 +104,8 @@ export const Route = createFileRoute("/api/public/agent")({
               // Never override a user's pause/cancel with agent progress.
               const { data: cur } = await db.from("jobs").select("status").eq("id", job.id).single();
               if (cur && ["paused", "cancelled"].includes(cur.status) && p.status && !["paused", "cancelled"].includes(p.status)) delete p.status;
-              const { data } = await db.from("jobs").update(p as never).eq("id", job.id).select("*").single();
+              const { data, error } = await db.from("jobs").update(p as never).eq("id", job.id).select("*").single();
+              if (error || !data) throw new Error(error?.message ?? "Falha ao persistir estado do job");
               if (job.production_id && (p.status || p.step)) await db.from("productions").update({ status: data!.status, current_step: data!.step }).eq("id", job.production_id);
               return json({ job: data });
             }
@@ -164,7 +165,8 @@ export const Route = createFileRoute("/api/public/agent")({
             case "update_scene": {
               const id = uuid.parse(body.scene_id);
               const f = z.object({ duration_s: z.number().optional(), audio_path: z.string().max(500).optional(), audio_duration_s: z.number().optional(), word_timings: z.unknown().optional(), asset_id: uuid.nullable().optional(), status: z.string().max(30).optional() }).parse(body.fields ?? {});
-              await db.from("scenes").update(f as never).eq("id", id).eq("user_id", userId);
+              const { error } = await db.from("scenes").update(f as never).eq("id", id).eq("user_id", userId);
+              if (error) throw new Error(error.message);
               return json({ ok: true });
             }
             case "create_asset": {
@@ -195,7 +197,8 @@ export const Route = createFileRoute("/api/public/agent")({
             case "save_production": {
               const prod = await ownProduction(body.production_id);
               const f = z.object({ validation: z.unknown().optional(), report: z.unknown().optional(), output_path: z.string().max(500).optional(), preview_path: z.string().max(500).optional(), status: z.string().max(30).optional(), title: z.string().max(200).optional(), topic: z.string().max(500).optional(), versions: z.array(z.record(z.string(), z.unknown())).max(50).optional() }).parse(body.fields ?? {});
-              await db.from("productions").update(f as never).eq("id", prod.id);
+              const { error } = await db.from("productions").update(f as never).eq("id", prod.id);
+              if (error) throw new Error(error.message);
               return json({ ok: true });
             }
             case "upload_url": {

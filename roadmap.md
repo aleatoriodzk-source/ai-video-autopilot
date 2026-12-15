@@ -85,3 +85,8 @@ Rodadas diárias às 21h (horário de Brasília).
 - [x] Cadência explícita > agregado confiável > DNA > fallback; preservar duração solicitada.
 - [x] Regressões isoladas sem IA paga nem banco real.
 - [ ] Homologação criativa com diferentes referências — depende de autorização para gerações reais e avaliação humana.
+
+## Resiliência parcial da Etapa 5 — sessão limitada a 5 créditos
+- [x] Parada automática em awaiting_review, diagnósticos preservados e retomada por checkpoints; proteção transacional de conclusão/render no Cloud.
+- [ ] Validar as proteções SQL em bancada isolada com concorrência e concluir revisão antes do commit — interrompido pelo teto de créditos.
+- [ ] Distribuir agente atualizado e homologar falha parcial/retomada real no Windows — aguarda autorização e computador do usuário.

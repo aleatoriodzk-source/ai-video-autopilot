@@ -1812,9 +1812,9 @@ def pick_visuals(runner, job, ctx) -> None:
             except Exception as exc:
                 failures.append((sc["idx"], str(exc), isinstance(exc, NoMedia)))
                 checkpoints[sc["id"]].fail(exc)
-                sc["status"] = "needs_review"
+                sc["status"], sc["asset_id"] = "needs_review", None
                 try:
-                    runner.api.call("update_scene", scene_id=sc["id"], fields={"status": "needs_review"})
+                    runner.api.call("update_scene", scene_id=sc["id"], fields={"status": "needs_review", "asset_id": None})
                 except Exception as publication_error:
                     runner.log(job, f"cena {sc['idx'] + 1}: revisão não publicada — {publication_error}", "error", "visuals")
                 runner.log(job, f"cena {sc['idx'] + 1}: falha isolada — {exc}", "error", "visuals")
@@ -1874,8 +1874,11 @@ def fill_failed_scenes(runner, job, prod, ctx, checkpoints, finals, failures):
     for idx, err in sorted(failures):
         sc = by_idx[idx]
         reason = "no_video_found" if "no_video_found" in str(err) else "no_media_found"
-        runner.api.call("update_scene", scene_id=sc["id"], fields={"asset_id": None, "status": "needs_review"})
         sc["asset_id"], sc["status"] = None, "needs_review"
+        try:
+            runner.api.call("update_scene", scene_id=sc["id"], fields={"asset_id": None, "status": "needs_review"})
+        except Exception as publication_error:
+            runner.log(job, f"cena {idx + 1}: revisão não publicada — {publication_error}; diagnóstico original: {err}", "error", "visuals")
         runner.log(job, f"cena {idx + 1}: needs_review ({reason}) — {str(err)[:200]}", "warn", "visuals")
     raise media.MediaError("Etapa 5 aguardando revisão: " + "; ".join(f"cena {i + 1}" for i, _ in sorted(failures))
                            + " sem mídia adequada. Escolha a mídia no editor ou use Buscar de novo e retome.")

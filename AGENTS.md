@@ -39,3 +39,5 @@
 - International scene queries translate a bounded visual vocabulary and preserve scene identities/years; unknown prose is not silently treated as translated English.
 
 - Script generation and its single expansion reuse the same complete creative request; oversized DNA is rejected before AI, never sliced — prevents identity loss across calls.
+
+- Stage 5 partial failures stop automatic jobs in awaiting_review without completing visuals; database triggers serialize scene media writes with render/completion gates on the production row to prevent incomplete success.
