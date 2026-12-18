@@ -5,7 +5,7 @@ O modelo só fornece evidências e chama ferramentas; quem aprova é `validate_p
 Sem fallback pago: só chaves Gemini de GEMINI_API_KEYS/GEMINI_API_KEY; cota esgotada => needs_review.
 """
 from __future__ import annotations
-import base64, io, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, io, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 MODELS = [m for m in os.environ.get("LAB_MODELS", "gemini-3.5-flash-lite,gemini-3.8-flash").split(",") if m]
@@ -13,6 +13,9 @@ API = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateConten
 LIMITS = {"turns": 14, "searches": 3, "inspections": 6, "proposals": 3, "duplicates": 2}
 MAX_WINDOW_S, MAX_FRAMES, FRAME_W = 90.0, 8, 512
 MIN_HEIGHT = int(os.environ.get("LAB_MIN_HEIGHT", "720"))
+MIN_SHORT_SIDE = MIN_HEIGHT  # a qualidade mede o LADO MENOR: 720x1280 (vertical) vale o mesmo que 1280x720
+# Congelado = quadros idênticos (slide/foto exportada como vídeo). Pouco movimento NUNCA reprova por si só.
+FROZEN_MEAN, FROZEN_CHANGED, LOW_MOTION_MEAN = 0.25, 0.0005, 3.0
 REJECT_BY_TYPE = {"gameplay": "gameplay_hud_detected", "reaction": "reaction_facecam_detected", "podcast": "podcast_or_interview_detected",
                   "static_slide": "static_media_forbidden", "animation": "content_type_not_in_dna", "anime": "content_type_not_in_dna",
                   "live_action": "content_type_not_in_dna", "other": "content_type_not_in_dna"}
@@ -28,7 +31,11 @@ Work only through the tools. Rules:
 - Classify content honestly: live_action, animation, anime, gameplay (HUD, button prompts, minimap), reaction (facecam, split screen), podcast, static_slide, other.
 - If the first frames are inconclusive, inspect a narrower or different window. Never repeat an identical call.
 - Reject wrong candidates with reject_candidate. If nothing is proven within the budget, call escalate_review. Uncertainty is never approval.
-- propose_selection must be a 3-10 s interval inside a window you inspected, with at least 2 cited timestamps inside that interval showing the action."""
+- propose_selection must be a 3-10 s interval inside a window you inspected, with at least 2 cited timestamps inside that interval showing the action.
+- inspect_frames reports motion_class. frozen = the sampled frames are identical (a slide or a still image exported as video): never valid footage. low_motion may be a legitimate cinematic still shot: judge it by what the frames show, never by the amount of motion alone.
+- content_type describes what is depicted: a real photograph or real filmed footage of real people is live_action; an illustration, poster or title card is static_slide.
+- media_rule: video_only forbids photos; image_only forbids videos; mixed follows `want` in the DNA block (video, image or any). Never use the other kind unless the DNA block says fallback is allowed and you already inspected and rejected every candidate of the wanted kind.
+- inspect_frames may return fewer frames than requested; failed_timestamps lists the ones that could not be extracted. Never cite a failed timestamp."""
 
 def _fn(name, desc, props, req):
     return {"name": name, "description": desc, "parameters": {"type": "OBJECT", "properties": props, "required": req}}
@@ -113,37 +120,90 @@ def probe(path):
     st = (j.get("streams") or [{}])[0]
     return {"width": st.get("width", 0), "height": st.get("height", 0), "duration_s": round(float(j.get("format", {}).get("duration", 0) or 0), 2)}
 
+def short_side_scale(h):
+    return f"scale='if(gte(iw,ih),-2,min({h},iw))':'if(gte(iw,ih),min({h},ih),-2)'"
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
+    return h.hexdigest()
+
 def fetch_section(cand, a, b, out, height):
-    """Trecho [a,b] do candidato em `out`. Arquivo local: corte por FFmpeg; remoto: yt-dlp só do trecho."""
+    """Trecho [a,b] do candidato em `out`. Arquivo local: corte por FFmpeg; remoto: yt-dlp só do trecho.
+    `height` limita o lado menor (vídeo vertical não é reduzido abaixo dele)."""
+    Path(out).unlink(missing_ok=True)  # um arquivo antigo nunca pode passar por resultado novo
     if cand.get("path"):
-        r = _run(["ffmpeg", "-y", "-v", "error", "-ss", str(a), "-t", str(b - a), "-i", cand["path"], "-an", "-vf", f"scale=-2:'min({height},ih)'", "-threads", "2", str(out)])
+        r = _run(["ffmpeg", "-y", "-v", "error", "-ss", str(a), "-t", str(b - a), "-i", cand["path"], "-an", "-vf", short_side_scale(height), "-threads", "2", str(out)])
     else:
-        r = _run([sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "-f", f"bv*[height<={height}]/b[height<={height}]", "--download-sections", f"*{a}-{b}",
+        r = _run([sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "-f", "bv*/b", "-S", f"res:{height}", "--download-sections", f"*{a}-{b}",
                   "--force-keyframes-at-cuts", "--merge-output-format", "mp4", "-o", str(out), cand["url"]], 300)
     if not Path(out).exists(): raise RuntimeError("download_failed: " + (r.stderr or "")[-200:])
     return out
 
-def frames_of(path, a, times, outdir, tag):
-    """Extrai um JPEG por timestamp absoluto (gravado no quadro). Devolve [(t, jpeg_bytes, arquivo)]."""
+FRAME_SCALE = f"scale='if(gte(iw,ih),{FRAME_W},-2)':'if(gte(iw,ih),-2,{FRAME_W})'"
+
+def extract_frames(path, a, times, outdir, tag):
+    """Um JPEG por timestamp absoluto (gravado no quadro). Nenhum quadro some em silêncio:
+    devolve requested/extracted/failed (com o motivo) e frames=[(t, jpeg_bytes, arquivo)]."""
     from PIL import Image, ImageDraw
-    res = []
+    times = [round(float(t), 2) for t in times]
+    try: dur = probe(path)["duration_s"]
+    except Exception: dur = 0.0
+    rep = {"requested": times, "extracted": [], "failed": [], "frames": [], "section_duration_s": dur}
     for t in times:
-        raw = Path(outdir) / f"{tag}_{t:07.2f}.jpg"
-        _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(0.0, t - a):.2f}", "-i", str(path), "-frames:v", "1", "-vf", f"scale={FRAME_W}:-2", "-q:v", "5", str(raw)], 60)
-        if not raw.exists(): continue
-        im = Image.open(raw).convert("RGB")
-        d = ImageDraw.Draw(im)
-        d.rectangle([0, 0, 110, 16], fill=(0, 0, 0)); d.text((3, 2), f"t={t:.1f}s", fill=(255, 255, 0))
-        buf = io.BytesIO(); im.save(buf, "JPEG", quality=72); raw.write_bytes(buf.getvalue())
-        res.append((t, buf.getvalue(), str(raw)))
-    return res
+        off, raw = max(0.0, t - a), Path(outdir) / f"{tag}_{t:07.2f}.jpg"
+        raw.unlink(missing_ok=True)
+        if dur and off > dur - 0.02:
+            rep["failed"].append({"t": t, "error": f"beyond_section_end: section has {dur:.2f}s, frame needs offset {off:.2f}s"}); continue
+        err = ""
+        for seek in ("fast", "accurate"):  # 2ª tentativa com busca exata (decodifica até o ponto)
+            pre = ["-ss", f"{off:.2f}", "-i", str(path)] if seek == "fast" else ["-i", str(path), "-ss", f"{off:.2f}"]
+            try:
+                r = _run(["ffmpeg", "-y", "-v", "error", *pre, "-frames:v", "1", "-vf", FRAME_SCALE, "-q:v", "5", str(raw)], 60)
+                err = (r.stderr or "").strip()[-160:] or "ffmpeg wrote no frame"
+            except Exception as e:
+                err = f"{type(e).__name__}: {e}"[:160]
+            if raw.exists() and raw.stat().st_size > 0: break
+        else:
+            rep["failed"].append({"t": t, "error": "ffmpeg_failed: " + err}); continue
+        try:
+            im = Image.open(raw).convert("RGB")
+            d = ImageDraw.Draw(im)
+            d.rectangle([0, 0, 110, 16], fill=(0, 0, 0)); d.text((3, 2), f"t={t:.1f}s", fill=(255, 255, 0))
+            buf = io.BytesIO(); im.save(buf, "JPEG", quality=72); raw.write_bytes(buf.getvalue())
+        except Exception as e:
+            rep["failed"].append({"t": t, "error": f"unreadable_frame: {type(e).__name__}"}); continue
+        rep["extracted"].append(t); rep["frames"].append((t, buf.getvalue(), str(raw)))
+    assert len(rep["extracted"]) + len(rep["failed"]) == len(times)
+    return rep
+
+def frames_of(path, a, times, outdir, tag):
+    return extract_frames(path, a, times, outdir, tag)["frames"]
+
+def image_frame(path):
+    """Fotografia reduzida para envio (lado maior FRAME_W). Devolve (jpeg_bytes, largura, altura originais)."""
+    from PIL import Image
+    im = Image.open(path).convert("RGB"); w, h = im.size
+    im.thumbnail((FRAME_W, FRAME_W)); buf = io.BytesIO(); im.save(buf, "JPEG", quality=80)
+    return buf.getvalue(), w, h
+
+def motion_profile(frames):
+    """Sinal técnico, não semântico. frozen = quadros idênticos (slide/foto em MP4); low_motion = pouco
+    movimento mas com variação real (tomada parada legítima, grão, respiração); moving = movimento claro."""
+    from PIL import Image, ImageChops, ImageStat
+    ims = [Image.open(io.BytesIO(f[1])).convert("L").resize((96, 96)).crop((0, 10, 96, 96)) for f in frames]  # sem a faixa do carimbo
+    means, changed = [], []
+    for x, y in zip(ims, ims[1:]):
+        d = ImageChops.difference(x, y)
+        means.append(ImageStat.Stat(d).mean[0]); changed.append(sum(d.histogram()[13:]) / (96 * 86))
+    if not means: return {"score": 0.0, "max_pair": 0.0, "changed_frac": 0.0, "pairs": 0, "class": "unknown"}
+    score = sum(means) / len(means)
+    cls = "frozen" if max(means) < FROZEN_MEAN and max(changed) < FROZEN_CHANGED else "low_motion" if score < LOW_MOTION_MEAN else "moving"
+    return {"score": round(score, 2), "max_pair": round(max(means), 2), "changed_frac": round(max(changed), 4), "pairs": len(means), "class": cls}
 
 def motion_score(frames):
-    """Diferença média (0-255) entre quadros consecutivos: ~0 = slide/foto. Sinal técnico, não semântico."""
-    from PIL import Image, ImageChops, ImageStat
-    ims = [Image.open(io.BytesIO(f[1])).convert("L").resize((64, 36)).crop((0, 8, 64, 36)) for f in frames]
-    diffs = [ImageStat.Stat(ImageChops.difference(x, y)).mean[0] for x, y in zip(ims, ims[1:])]
-    return round(sum(diffs) / len(diffs), 2) if diffs else 0.0
+    return motion_profile(frames)["score"]
 
 def spread(a, b, n):
     n = max(2, min(MAX_FRAMES, int(n or 6)))
@@ -166,6 +226,7 @@ class Director:
         rule = scene.get("media_rule", "video_only")
         user = ("SCENE\n" + json.dumps({k: scene[k] for k in ("narration", "subjects", "action", "work", "duration_s") if k in scene}, ensure_ascii=False)
                 + f"\nCHANNEL DNA\nmedia_rule={rule}; allowed_content={scene.get('allowed_content', ['live_action'])}; forbidden: interviews, podcasts, reactions, gameplay, burned captions."
+                + (f" want={scene.get('want', 'any')}; fallback_allowed={bool(scene.get('fallback_allowed'))}." if rule == "mixed" else "")
                 + (f"\nNOTE\n{scene['note']}" if scene.get("note") else ""))
         contents = [{"role": "user", "parts": [{"text": user}]}]
         try:
@@ -182,7 +243,9 @@ class Director:
                     t1 = time.time()
                     result, imgs = self._dispatch(fc["name"], dict(fc.get("args") or {}))
                     log["steps"].append({"turn": self.count["turns"], "tool": fc["name"], "args": fc.get("args"), "result": result, "llm_ms": llm_ms,
-                                         "tool_ms": int((time.time() - t1) * 1000), "frames_sent": [round(t, 2) for t, _, _ in imgs]})
+                                         "tool_ms": int((time.time() - t1) * 1000), "frames_sent": [round(t, 2) for t, _, _ in imgs],
+                                         "frames_sent_count": len(imgs), "frame_files": [f for _, _, f in imgs],
+                                         "frames_integrity_ok": len(imgs) == (len(result["timestamps"]) if "timestamps" in result else int(result.get("kind") == "image"))})
                     fr = {"name": fc["name"], "response": result}
                     if fc.get("id"): fr["id"] = fc["id"]
                     reply.append({"functionResponse": fr})
@@ -231,21 +294,37 @@ class Director:
         c = self.cands.get(a.get("candidate_id"))
         if not c: return {"error": "unknown_candidate"}, []
         cid = c["id"]
+        audit = {"candidate_id": cid, "kind": c.get("kind"), "frames_requested_by_model": a.get("frames")}
+        self.log.setdefault("frame_audit", []).append(audit)
         if c.get("kind") == "image":
-            jpg = Path(c["path"]).read_bytes()
+            jpg, w, h = image_frame(c["path"])
             self.sent.setdefault(cid, set())
-            return {"candidate_id": cid, "kind": "image", "note": "still photograph, has no timeline"}, [(0.0, jpg, c["path"])]
+            audit.update(requested=[0.0], extracted=[0.0], failed=[], files=[c["path"]], frame_sha256=[hashlib.sha256(jpg).hexdigest()])
+            return {"candidate_id": cid, "kind": "image", "width": w, "height": h, "note": "still photograph, has no timeline"}, [(0.0, jpg, c["path"])]
         s, e = float(a["start_s"]), float(a["end_s"])
         dur = float(c.get("duration_s") or 0)
         s = max(0.0, s); e = min(e, dur) if dur else e
         if e - s < 2: return {"error": "window_too_short_or_out_of_range", "duration_s": dur}, []
         e = min(e, s + MAX_WINDOW_S)
         tag = re.sub(r"\W", "_", cid) + f"_{int(s)}_{int(e)}"
-        sec = fetch_section(c, s, e, self.out / (tag + ".mp4"), 360)
-        fr = frames_of(sec, s, spread(s, e, a.get("frames")), self.out, tag)
-        if not fr: return {"error": "no_frames_extracted"}, []
-        self.windows.setdefault(cid, []).append((s, e)); self.sent.setdefault(cid, set()).update(t for t, _, _ in fr)
-        return {"candidate_id": cid, "kind": "video", "window": [s, e], "timestamps": [t for t, _, _ in fr], "motion_score": motion_score(fr)}, fr
+        times = spread(s, e, a.get("frames"))
+        audit.update(window=[s, e], requested=times, extracted=[], failed=[], files=[], frame_sha256=[])
+        try:
+            sec = fetch_section(c, s, e, self.out / (tag + ".mp4"), 360)
+        except Exception as ex:
+            audit["failed"] = [{"t": t, "error": "section_unavailable: " + str(ex)[:120]} for t in times]
+            return {"error": "section_unavailable", "candidate_id": cid, "requested_timestamps": times, "failed_timestamps": audit["failed"]}, []
+        rep = extract_frames(sec, s, times, self.out, tag)
+        fr = rep["frames"]
+        audit.update(extracted=rep["extracted"], failed=rep["failed"], files=[f[2] for f in fr],
+                     frame_sha256=[hashlib.sha256(f[1]).hexdigest() for f in fr], section_duration_s=rep["section_duration_s"])
+        if not fr: return {"error": "no_frames_extracted", "candidate_id": cid, "requested_timestamps": times, "failed_timestamps": rep["failed"]}, []
+        mp = motion_profile(fr)
+        self.windows.setdefault(cid, []).append((s, e)); self.sent.setdefault(cid, set()).update(rep["extracted"])
+        res = {"candidate_id": cid, "kind": "video", "window": [s, e], "requested_timestamps": times, "timestamps": rep["extracted"],
+               "failed_timestamps": rep["failed"], "motion_score": mp["score"], "motion_class": mp["class"]}
+        if rep["failed"]: res["note"] = f"{len(rep['failed'])} of {len(times)} requested frames could not be extracted; only `timestamps` were sent"
+        return res, fr
 
     def _t_reject_candidate(self, a):
         self.rejected[a.get("candidate_id")] = a.get("reason_code")
@@ -261,40 +340,70 @@ class Director:
         why = validate_proposal(self.scene, a, self.cands, self.windows, self.sent, self.rejected)
         tech = None
         if not why:
-            tech, why = self._final_cut(self.cands[a["candidate_id"]], float(a["start_s"]), float(a["end_s"]))
+            c = self.cands[a["candidate_id"]]
+            try:
+                tech, why = self._image_check(c) if c.get("kind") == "image" else self._final_cut(c, float(a["start_s"]), float(a["end_s"]))
+            except Exception as ex:
+                why = "technical:final_media_unavailable: " + str(ex)[:120]
         if why: return {"accepted": False, "reason": why, "technical": tech}, []
         self._finish("approved", "validator_accepted", proposal=a, technical=tech, rejected=self.rejected)
         return {"accepted": True}, []
 
+    def _image_check(self, c):
+        _, w, h = image_frame(c["path"])
+        tech = {"width": w, "height": h, "short_side": min(w, h), "file": c["path"], "sha256": sha256(c["path"])}
+        if tech["short_side"] < MIN_SHORT_SIDE: return tech, f"technical:below_{MIN_SHORT_SIDE}p (short side={tech['short_side']}, {w}x{h})"
+        return tech, None
+
     def _final_cut(self, c, s, e):
         """Baixa só o corte proposto na qualidade final e mede o arquivo real (não a proposta)."""
-        tag = "cut_" + re.sub(r"\W", "_", c["id"])
+        tag = "cut_" + re.sub(r"\W", "_", c["id"]) + f"_{int(s)}_{int(e)}"
         cut = fetch_section(c, s, e, self.out / (tag + ".mp4"), 1080)
         p = probe(cut)
-        fr = frames_of(cut, s, spread(s, s + (p["duration_s"] or e - s), 6), self.out, tag)
-        tech = {**p, "motion_score": motion_score(fr), "file": str(cut), "frames": [f[2] for f in fr]}
-        if p["height"] < MIN_HEIGHT: return tech, f"technical:below_{MIN_HEIGHT}p (height={p['height']})"
+        rep = extract_frames(cut, s, spread(s, s + (p["duration_s"] or e - s), 6), self.out, tag)
+        mp = motion_profile(rep["frames"])
+        tech = {**p, "short_side": min(p["width"], p["height"]), "motion_score": mp["score"], "motion": mp, "file": str(cut), "sha256": sha256(cut),
+                "frames": [f[2] for f in rep["frames"]], "frames_failed": rep["failed"]}
+        if tech["short_side"] < MIN_SHORT_SIDE:
+            return tech, f"technical:below_{MIN_SHORT_SIDE}p (short side={tech['short_side']}, {p['width']}x{p['height']})"
         if abs(p["duration_s"] - (e - s)) > 1.5: return tech, "technical:cut_duration_mismatch"
-        if tech["motion_score"] < 0.6: return tech, "static_media_forbidden: no motion measured in the cut"
+        if len(rep["frames"]) < 3: return tech, "technical:cut_frames_unreadable"
+        # Só o congelamento exato reprova; pouco movimento é tomada possível e fica para a evidência visual.
+        if mp["class"] == "frozen": return tech, "static_media_forbidden: frozen frames (slide or still image exported as video)"
         return tech, None
+
+def _subject_hit(need, aliases, name):
+    for n in [need, *aliases]:
+        n = n.lower()
+        if n in name or any(w in name for w in n.split() if len(w) > 3): return True
+    return False
 
 def validate_proposal(scene, a, cands, windows, sent, rejected):
     """Decisão determinística. Devolve None (aceita) ou o motivo. Confiança declarada não conta."""
     c = cands.get(a.get("candidate_id"))
     if not c: return "unknown_candidate"
-    rule = scene.get("media_rule", "video_only")
-    if rule == "video_only" and c.get("kind") != "video": return "media_rule_violation: video_only forbids photos"
-    if rule == "image_only" and c.get("kind") != "image": return "media_rule_violation: image_only forbids videos"
+    rule, kind = scene.get("media_rule", "video_only"), c.get("kind")
+    if rule not in ("video_only", "image_only", "mixed"): return "unknown_media_rule"
+    if rule == "video_only" and kind != "video": return "media_rule_violation: video_only forbids photos"
+    if rule == "image_only" and kind != "image": return "media_rule_violation: image_only forbids videos"
+    if rule == "mixed":
+        # `want` vem da direção do plano (video|image|any). Fallback só existe quando o DNA o declara.
+        want = scene.get("want", "any")
+        if want in ("video", "image") and kind != want:
+            if not scene.get("fallback_allowed"): return f"mixed_preference_violation: DNA wants {want} for this scene and allows no fallback"
+            pending = [x["id"] for x in cands.values() if x.get("kind") == want and not (x["id"] in rejected and x["id"] in sent)]
+            if pending: return "mixed_fallback_too_early: inspect and reject the wanted candidates first: " + ", ".join(pending)
     if c["id"] in rejected: return "candidate_already_rejected"
+    if c["id"] not in sent: return "candidate_never_inspected"
     ct = a.get("content_type")
     if ct not in scene.get("allowed_content", ["live_action"]): return REJECT_BY_TYPE.get(ct, "content_type_not_in_dna")
     subs = {str(s.get("name", "")).lower(): s.get("basis") for s in a.get("subjects") or []}
     for need in scene.get("subjects", []):
-        hit = [b for n, b in subs.items() if any(w in n for w in need.lower().split() if len(w) > 3) or need.lower() in n]
+        hit = [b for n, b in subs.items() if _subject_hit(need, (scene.get("subject_aliases") or {}).get(need, []), n)]
         if not hit: return f"missing_subject: {need}"
         if all(b in ("text_only", "context_only") for b in hit): return f"subject_not_visually_supported: {need}"
     if not str(a.get("action_observed", "")).strip(): return "no_action_observed"
-    if c.get("kind") == "image": return None
+    if kind == "image": return None
     s, e = float(a.get("start_s", 0)), float(a.get("end_s", 0))
     if not 3.0 <= e - s <= 10.0: return "interval_must_be_3_to_10_seconds"
     if not any(ws - 0.01 <= s and e <= we + 0.01 for ws, we in windows.get(c["id"], [])): return "interval_outside_inspected_window"
