@@ -373,9 +373,13 @@ class Director:
         return tech, None
 
 def _subject_hit(need, aliases, name):
+    """Identidade inteira: o nome completo (ou um alias declarado) precisa estar no que o modelo relatou.
+    Uma palavra solta em comum não basta ("Doctor Octopus" não é "Doctor Strange")."""
+    words = lambda x: re.sub(r"[^a-z0-9]+", " ", str(x).lower()).split()
+    got = words(name)
     for n in [need, *aliases]:
-        n = n.lower()
-        if n in name or any(w in name for w in n.split() if len(w) > 3): return True
+        w = words(n)
+        if w and ("".join(w) in "".join(got) or all(x in got for x in w)): return True
     return False
 
 def validate_proposal(scene, a, cands, windows, sent, rejected):
