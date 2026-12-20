@@ -151,6 +151,8 @@ def run_scenario(sc, llm=None, mdir=None, work=None):
             pool = [{"id": r["key"], "title": (r.get("meta") or {}).get("title") or Path(r["file"]).name, "channel": (r.get("meta") or {}).get("channel", ""),
                      "duration_s": r["duration_s"], "kind": r["kind"], "path": r["file"]} for r in recs]
             log = lab.Director(llm, work / sc["id"], pool=pool).run(dict(sc["scene"]))
+            # Quem respondeu fica gravado: um LLM de teste nunca pode passar por validação multimodal real.
+            out.update(llm_kind=type(llm).__name__, multimodal_real=isinstance(llm, lab.Gemini))
             out.update(executed=True, obtained=log["decision"], steps=log["steps"], frame_audit=log.get("frame_audit", []), queries=log["queries"],
                        director_s=log.get("total_s"), budget_used=log.get("budget_used"),
                        frames_integrity_ok=all(s.get("frames_integrity_ok", True) for s in log["steps"]))
@@ -167,6 +169,7 @@ def summarize(rows):
             "false_positives": sum(r["judgement"]["error_class"].startswith("false_positive") for r in fails),
             "false_negatives": sum(r["judgement"]["error_class"].startswith("false_negative") for r in fails),
             "critical": sum(r["judgement"]["critical"] for r in fails),
+            "multimodal_real": sum(bool(r.get("multimodal_real")) for r in done), "simulated_llm": sum(not r.get("multimodal_real") for r in done),
             "blocked": {r["id"]: r["blocked_by"] for r in rows if r["blocked_by"]}}
 
 def environment():
