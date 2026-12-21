@@ -152,7 +152,8 @@ def run_scenario(sc, llm=None, mdir=None, work=None):
                      "duration_s": r["duration_s"], "kind": r["kind"], "path": r["file"]} for r in recs]
             log = lab.Director(llm, work / sc["id"], pool=pool).run(dict(sc["scene"]))
             # Quem respondeu fica gravado: um LLM de teste nunca pode passar por validação multimodal real.
-            out.update(llm_kind=type(llm).__name__, multimodal_real=isinstance(llm, lab.Gemini))
+            # Real = exatamente a classe do laboratório E ao menos uma resposta HTTP 200 registrada; subclasse ou dublê não contam.
+            out.update(llm_kind=type(llm).__name__, multimodal_real=type(llm) is lab.Gemini and any(c.get("status") == 200 for c in llm.log))
             out.update(executed=True, obtained=log["decision"], steps=log["steps"], frame_audit=log.get("frame_audit", []), queries=log["queries"],
                        director_s=log.get("total_s"), budget_used=log.get("budget_used"),
                        frames_integrity_ok=all(s.get("frames_integrity_ok", True) for s in log["steps"]))

@@ -21,7 +21,9 @@ def m(tmp_path_factory):
     ff("-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=14", "-pix_fmt", "yuv420p", d / "small.mp4")
     ff("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24", "-frames:v", "1", d / "frame.png")
     ff("-loop", "1", "-i", d / "frame.png", "-t", "14", "-r", "24", "-pix_fmt", "yuv420p", d / "frozen.mp4")
-    ff("-f", "lavfi", "-i", "gradients=s=1600x720:r=24:d=14:speed=0.00001", "-vf", "crop=1280:720:x='t*4':y=0", "-pix_fmt", "yuv420p", d / "slowpan.mp4")
+    # Fonte fixa (a `gradients` do FFmpeg é aleatória e variava de 0,06 a 2,3 entre execuções): panorâmica lenta sobre imagem nítida.
+    ff("-loop", "1", "-i", d / "frame.png", "-t", "14", "-r", "24", "-vf", "scale=1600:900,crop=1280:720:x='t*2':y=90", "-pix_fmt", "yuv420p", d / "slowpan.mp4")
+    ff("-loop", "1", "-i", d / "frame.png", "-t", "14", "-r", "24", "-vf", "scale=1600:900,gblur=sigma=80,crop=1280:720:x='t*0.1':y=90", "-pix_fmt", "yuv420p", d / "faintpan.mp4")
     ff("-loop", "1", "-i", d / "frame.png", "-t", "14", "-r", "24", "-vf", "noise=alls=14:allf=t", "-pix_fmt", "yuv420p", d / "grain.mp4")
     ff("-loop", "1", "-i", d / "frame.png", "-t", "14", "-r", "24", "-vf", "zoompan=z='1+0.0008*on':d=1:s=1280x720:fps=24", "-pix_fmt", "yuv420p", d / "kenburns.mp4")
     ff("-i", d / "frame.png", d / "photo.jpg")
@@ -336,3 +338,71 @@ def test_lab_and_bench_stay_out_of_production_and_of_the_agent_zip():
     z = root.parent / "public" / "downloads" / "agente-estudio-windows.zip"
     if z.is_file():
         assert not [n for n in zipfile.ZipFile(z).namelist() if "scene_director_lab" in n or "bench_executor" in n or n.startswith("lab/")]
+
+# ---------- verificação dos pontos críticos (rodada de validação) ----------
+@pytest.mark.parametrize("need,aliases,reported,hit", [
+    ("Homem-Aranha", [], "homem aranha no trem", True),            # hífen e caixa não contam
+    ("Pelé", [], "PELE comemorando", True),                         # acento não conta
+    ("Capitão América", [], "capitao america com escudo", True),
+    ("Gwen Stacy", [], "Gwendolyn Stacyville", False),              # pedaço de outra palavra não é a identidade
+    ("Gwen Stacy", [], "Stacy Gwen", False),                        # ordem trocada é outro nome
+    ("Gwen Stacy", [], "Gwen and Mary Stacy", False),               # palavras do nome separadas por outras
+    ("Iron Man", [], "environment", False),                         # "ironman" colado dentro de outra palavra
+    ("Spider-Man", [], "Spider Man 2 (Tobey)", True),
+    ("Spider-Man", [], "", False),
+    ("", [], "anything", False),
+])
+def test_identity_accents_word_boundaries_and_order(need, aliases, reported, hit):
+    assert lab._subject_hit(need, aliases, reported) is hit
+
+SEARCH = ("search_candidates", {"query": "tobey train"})
+
+def test_mixed_fallback_needs_a_completed_search_when_no_wanted_candidate_is_known(m, tmp_path):
+    sc = mixed(want="video", fallback_allowed=True)
+    r = run(tmp_path / "a", [img(m)], inspect("photo"), propose("photo"), ESC, scene=sc)  # nenhum vídeo conhecido e nenhuma busca feita
+    res = results(r, "propose_selection")[0]
+    assert res["accepted"] is False and res["reason"].startswith("mixed_fallback_without_search") and r["decision"]["status"] == "needs_review"
+    r = run(tmp_path / "b", [img(m)], SEARCH, inspect("photo"), propose("photo"), scene=sc)  # a busca terminou e não trouxe vídeo
+    assert r["decision"]["status"] == "approved" and r["decision"]["proposal"]["candidate_id"] == "photo"
+
+def test_failed_search_does_not_count_as_a_search_without_results(m, tmp_path):
+    def down(q): raise RuntimeError("network down")
+    d = lab.Director(Fake(SEARCH, ESC), tmp_path, search=down)
+    r = d.run(mixed(want="video", fallback_allowed=True))
+    assert "error" in results(r, "search_candidates")[0] and d.searches_done == 0 and r["decision"]["status"] == "needs_review"
+    c = {"photo": {"id": "photo", "kind": "image"}}
+    args = (mixed(want="video", fallback_allowed=True), {"candidate_id": "photo", "content_type": "live_action", "subjects": SUBJ, "action_observed": "x"}, c, {}, {"photo": set()}, {})
+    assert lab.validate_proposal(*args).startswith("mixed_fallback_without_search")
+    assert lab.validate_proposal(*args, 1) is None
+
+def test_only_the_lab_gemini_with_a_real_answer_counts_as_multimodal(m, tmp_path):
+    """Dublê que herda de Gemini e Gemini sem nenhuma resposta 200 continuam sendo simulação."""
+    md = tmp_path / "media"; md.mkdir(); shutil.copy(m / "moving.mp4", md / bench.MEDIA["tobey_train"]["file"])
+    steps = (("inspect_frames", {"candidate_id": "tobey_train", "start_s": 2, "end_s": 12, "frames": 6}), ESC)
+    class Sub(lab.Gemini):
+        def __init__(self): super().__init__(keys="k" * 20); self.f = Fake(*steps)
+        def call(self, contents, **k): self.log.append({"status": 200, "model": "x"}); return self.f.call(contents)
+    class Silent(Sub):
+        def call(self, contents, **k): return self.f.call(contents)
+    for i, llm in enumerate((Sub(), Silent())):
+        rep = bench.run_all("real", lambda sc: llm, only=["p1_tobey_train"], mdir=md, out_dir=tmp_path / str(i), save=False)
+        row, s = rep["scenarios"][0], rep["summary"]
+        assert row["executed"] and row["multimodal_real"] is False and s["multimodal_real"] == 0 and s["simulated_llm"] == 1
+
+def test_summary_counters_always_add_up():
+    j = lambda v, c=None, crit=False: {"verdict": v, "error_class": c, "critical": crit}
+    rows = [{"id": "a", "executed": True, "multimodal_real": True, "blocked_by": None, "judgement": j("pass")},
+            {"id": "b", "executed": True, "multimodal_real": False, "blocked_by": None, "judgement": j("fail", "false_positive_wrong_window", True)},
+            {"id": "c", "executed": True, "blocked_by": None, "judgement": j("fail", "false_negative_inconclusive")},
+            {"id": "d", "executed": False, "multimodal_real": True, "blocked_by": "media_missing: x", "judgement": j("not_executed")}]
+    s = bench.summarize(rows)
+    assert s["scenarios"] == 4 and s["executed"] == 3 and s["not_executed"] == 1 and s["passed"] == 1 and s["failed"] == 2
+    assert s["multimodal_real"] == 1 and s["simulated_llm"] == 2 and s["multimodal_real"] + s["simulated_llm"] == s["executed"]  # não executado nunca conta como real
+    assert s["false_positives"] == 1 and s["false_negatives"] == 1 and s["critical"] == 1 and s["passed"] + s["failed"] == s["executed"] and list(s["blocked"]) == ["d"]
+
+def test_known_limit_faint_slow_motion_is_measured_as_frozen(m, tmp_path):
+    """LIMITE DOCUMENTADO, não acerto: movimento real, lento e de baixo contraste fica abaixo do limiar e é medido como
+    'frozen'. O validador recusa a proposta; a cena termina em revisão humana, nunca aprovada nem descartada em definitivo."""
+    assert profile(m, "faintpan", tmp_path)["class"] == "frozen"
+    r = run(tmp_path / "r", [vid(m, "faintpan")], inspect("faintpan"), propose("faintpan"), ESC)
+    assert results(r, "propose_selection")[0]["reason"].startswith("static_media_forbidden") and r["decision"]["status"] == "needs_review"

@@ -6,6 +6,7 @@ Sem fallback pago: só chaves Gemini de GEMINI_API_KEYS/GEMINI_API_KEY; cota esg
 """
 from __future__ import annotations
 import base64, hashlib, io, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import unicodedata
 from pathlib import Path
 
 MODELS = [m for m in os.environ.get("LAB_MODELS", "gemini-3.5-flash-lite,gemini-3.8-flash").split(",") if m]
@@ -217,7 +218,7 @@ class Director:
 
     def run(self, scene):
         self.scene, self.cands, self.windows, self.sent, self.rejected = scene, {}, {}, {}, {}
-        self.count = {k: 0 for k in LIMITS}; self.seen_calls = set()
+        self.count = {k: 0 for k in LIMITS}; self.seen_calls = set(); self.searches_done = 0
         log = {"scene": scene, "steps": [], "queries": [], "decision": None, "t_start": time.time()}
         self.log = log
         if scene.get("manual_lock") or scene.get("user_set"):  # escolha manual é intocável: zero chamadas
@@ -286,8 +287,9 @@ class Director:
     def _t_search_candidates(self, a):
         if self._spend("searches"): return {"error": "search_budget_exhausted: decide with what you have or escalate_review"}, []
         self.log["queries"].append(a.get("query", ""))
-        if self.pool is not None: return {"candidates": self._register(self.pool), "note": "fixed candidate pool"}, []
-        return {"candidates": self._register(self.search(a.get("query", "")))}, []
+        found = self._register(self.pool if self.pool is not None else self.search(a.get("query", "")))
+        self.searches_done += 1  # só conta a busca que terminou; erro de rede cai no except de _dispatch e não conta
+        return ({"candidates": found, "note": "fixed candidate pool"} if self.pool is not None else {"candidates": found}), []
 
     def _t_inspect_frames(self, a):
         if self._spend("inspections"): return {"error": "inspection_budget_exhausted: decide or escalate_review"}, []
@@ -337,7 +339,7 @@ class Director:
     def _t_propose_selection(self, a):
         if self._spend("proposals"):
             self._finish("needs_review", "budget_exhausted:proposals", rejected=self.rejected); return {"error": "proposal_budget_exhausted"}, []
-        why = validate_proposal(self.scene, a, self.cands, self.windows, self.sent, self.rejected)
+        why = validate_proposal(self.scene, a, self.cands, self.windows, self.sent, self.rejected, self.searches_done)
         tech = None
         if not why:
             c = self.cands[a["candidate_id"]]
@@ -373,17 +375,22 @@ class Director:
         return tech, None
 
 def _subject_hit(need, aliases, name):
-    """Identidade inteira: o nome completo (ou um alias declarado) precisa estar no que o modelo relatou.
-    Uma palavra solta em comum não basta ("Doctor Octopus" não é "Doctor Strange")."""
-    words = lambda x: re.sub(r"[^a-z0-9]+", " ", str(x).lower()).split()
+    """Identidade inteira: o nome completo (ou um alias declarado) precisa aparecer como palavras inteiras, seguidas e
+    na ordem, no que o modelo relatou. Acentos, caixa e pontuação não contam ("Homem-Aranha" = "homem aranha";
+    "Spiderman" = "Spider-Man"). Palavra solta em comum, ordem trocada ou pedaço de outra palavra não bastam
+    ("Doctor Octopus" não é "Doctor Strange"; "Gwendolyn Stacyville" não é "Gwen Stacy")."""
+    def words(x):
+        x = unicodedata.normalize("NFKD", str(x)).encode("ascii", "ignore").decode().lower()
+        return re.sub(r"[^a-z0-9]+", " ", x).split()
     got = words(name)
     for n in [need, *aliases]:
-        w = words(n)
-        if w and ("".join(w) in "".join(got) or all(x in got for x in w)): return True
+        target = "".join(words(n))
+        if target and any("".join(got[i:j]) == target for i in range(len(got)) for j in range(i + 1, len(got) + 1)): return True
     return False
 
-def validate_proposal(scene, a, cands, windows, sent, rejected):
-    """Decisão determinística. Devolve None (aceita) ou o motivo. Confiança declarada não conta."""
+def validate_proposal(scene, a, cands, windows, sent, rejected, searches_done=0):
+    """Decisão determinística. Devolve None (aceita) ou o motivo. Confiança declarada não conta.
+    `searches_done` = buscas que realmente terminaram; sem nenhuma, "não há candidato" não prova nada."""
     c = cands.get(a.get("candidate_id"))
     if not c: return "unknown_candidate"
     rule, kind = scene.get("media_rule", "video_only"), c.get("kind")
@@ -397,6 +404,9 @@ def validate_proposal(scene, a, cands, windows, sent, rejected):
             if not scene.get("fallback_allowed"): return f"mixed_preference_violation: DNA wants {want} for this scene and allows no fallback"
             pending = [x["id"] for x in cands.values() if x.get("kind") == want and not (x["id"] in rejected and x["id"] in sent)]
             if pending: return "mixed_fallback_too_early: inspect and reject the wanted candidates first: " + ", ".join(pending)
+            # Nenhum candidato do tipo desejado só libera o fallback se uma busca terminou e de fato não trouxe nenhum.
+            if not searches_done and not any(x.get("kind") == want for x in cands.values()):
+                return f"mixed_fallback_without_search: no {want} candidate is known and no search has completed; search before falling back"
     if c["id"] in rejected: return "candidate_already_rejected"
     if c["id"] not in sent: return "candidate_never_inspected"
     ct = a.get("content_type")
