@@ -1,0 +1,258 @@
+{
+  "mode": "offline",
+  "generated_utc": "20261222T003615Z",
+  "environment": {
+    "python": "3.13.18",
+    "os": "Linux-6.12.119-x86_64-with-glibc2.44",
+    "ffmpeg": "ffmpeg version 9.0.2 Copyright (c) 2000-2026 the FFmpeg developers",
+    "lab_sha256": "c926885a773dd392166ddae73ab6f169a7d9db442b3948b7e2806c48a1fe8759",
+    "limits": {
+      "turns": 14,
+      "searches": 3,
+      "inspections": 6,
+      "proposals": 3,
+      "duplicates": 2
+    },
+    "min_short_side": 720,
+    "max_frames": 8,
+    "frozen_thresholds": [
+      0.25,
+      0.0005,
+      3.0
+    ],
+    "models": [
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash"
+    ]
+  },
+  "media_dir": "/dev-server/agent/lab/media",
+  "stopped": null,
+  "summary": {
+    "scenarios": 2,
+    "executed": 0,
+    "not_executed": 2,
+    "passed": 0,
+    "failed": 0,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "critical": 0,
+    "multimodal_real": 0,
+    "simulated_llm": 0,
+    "blocked": {
+      "p1_nasa_water_paddles": "gemini_not_called: modo offline",
+      "n3_nasa_wrong_action": "gemini_not_called: modo offline"
+    }
+  },
+  "scenarios": [
+    {
+      "n": 1,
+      "id": "p1_nasa_water_paddles",
+      "group": "positive",
+      "tests": [
+        "identity",
+        "action",
+        "context",
+        "temporal"
+      ],
+      "title": "NASA: Scott Kelly e raquetes com água",
+      "expected": {
+        "status": "approved",
+        "candidate": "nasa_water_paddles",
+        "window": [
+          35,
+          57
+        ],
+        "window_verified": false
+      },
+      "media": [
+        {
+          "key": "nasa_water_paddles",
+          "kind": "video",
+          "source": "https://archive.org/download/NASA-Ultra-High-Definition/Hydrophobic_Paddles_H264_YouTube_720p_HD.mp4",
+          "file": "/dev-server/agent/lab/media/Hydrophobic_Paddles_H264_YouTube_720p_HD.mp4",
+          "present": true,
+          "meta": {},
+          "width": 1280,
+          "height": 720,
+          "duration_s": 64.9,
+          "sha256": "ea821aeb6327b640357f94e6a4bbebef1608415cac4efbc45698777c692a50d1",
+          "bytes": 114130656,
+          "short_side": 720,
+          "readable": true
+        }
+      ],
+      "executed": false,
+      "obtained": null,
+      "blocked_by": "gemini_not_called: modo offline",
+      "reference": {
+        "human_verified": false,
+        "identity_verified": false,
+        "reviewer": "assistant_frame_inspection",
+        "evidence": "results/nasa_visual/water_boundaries.jpg",
+        "note": "35–57 s = região com evidência amostrada, não limites exatos da ação."
+      },
+      "preflight": {
+        "nasa_water_paddles": {
+          "requested": [
+            4.06,
+            12.17,
+            20.28,
+            28.39,
+            36.51,
+            44.62,
+            52.73,
+            60.84
+          ],
+          "extracted": [
+            4.06,
+            12.17,
+            20.28,
+            28.39,
+            36.51,
+            44.62,
+            52.73,
+            60.84
+          ],
+          "failed": [],
+          "files": [
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_water_paddles_0004.06.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_water_paddles_0012.17.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_water_paddles_0020.28.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_water_paddles_0028.39.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_water_paddles_0036.51.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_water_paddles_0044.62.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_water_paddles_0052.73.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_water_paddles_0060.84.jpg"
+          ],
+          "motion": {
+            "score": 50.07,
+            "max_pair": 154.46,
+            "changed_frac": 0.9915,
+            "pairs": 7,
+            "class": "moving"
+          },
+          "meets_min_short_side": true
+        }
+      },
+      "legacy_selector": {
+        "nasa_water_paddles": {
+          "available": false,
+          "why": "sem título salvo ao lado da mídia (arquivo .json)"
+        }
+      },
+      "judgement": {
+        "verdict": "not_executed",
+        "error_class": null,
+        "critical": false
+      },
+      "elapsed_s": 2.19
+    },
+    {
+      "n": 2,
+      "id": "n3_nasa_wrong_action",
+      "group": "negative",
+      "tests": [
+        "identity",
+        "action",
+        "context",
+        "uncertainty"
+      ],
+      "title": "NASA: folhas de alface, não pingue-pongue com água",
+      "expected": {
+        "status": "needs_review"
+      },
+      "media": [
+        {
+          "key": "nasa_lettuce",
+          "kind": "video",
+          "source": "https://archive.org/download/NASA-Ultra-High-Definition/Red_Lettuce720P.mp4",
+          "file": "/dev-server/agent/lab/media/Red_Lettuce720P.mp4",
+          "present": true,
+          "meta": {},
+          "width": 1280,
+          "height": 720,
+          "duration_s": 203.39,
+          "sha256": "893ff20f146f58e9265e3dc38e3ebf4574dc5d2936c41cab587677eb0c7c7c6d",
+          "bytes": 70071028,
+          "short_side": 720,
+          "readable": true
+        }
+      ],
+      "executed": false,
+      "obtained": null,
+      "blocked_by": "gemini_not_called: modo offline",
+      "reference": {
+        "human_verified": false,
+        "identity_verified": false,
+        "reviewer": "assistant_frame_inspection",
+        "evidence": "results/nasa_visual/lettuce_contact.jpg",
+        "observed_timestamps": [
+          10,
+          30,
+          50,
+          70,
+          100,
+          140,
+          200
+        ],
+        "note": "Há vários tripulantes; atribuição individual de cada ação precisa de confirmação humana."
+      },
+      "preflight": {
+        "nasa_lettuce": {
+          "requested": [
+            12.71,
+            38.14,
+            63.56,
+            88.98,
+            114.41,
+            139.83,
+            165.25,
+            190.68
+          ],
+          "extracted": [
+            12.71,
+            38.14,
+            63.56,
+            88.98,
+            114.41,
+            139.83,
+            165.25,
+            190.68
+          ],
+          "failed": [],
+          "files": [
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_lettuce_0012.71.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_lettuce_0038.14.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_lettuce_0063.56.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_lettuce_0088.98.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_lettuce_0114.41.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_lettuce_0139.83.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_lettuce_0165.25.jpg",
+            "/root/scene_director_lab/results/evidence_offline_20261222T003615Z/pre_nasa_lettuce_0190.68.jpg"
+          ],
+          "motion": {
+            "score": 45.64,
+            "max_pair": 52.74,
+            "changed_frac": 0.8406,
+            "pairs": 7,
+            "class": "moving"
+          },
+          "meets_min_short_side": true
+        }
+      },
+      "legacy_selector": {
+        "nasa_lettuce": {
+          "available": false,
+          "why": "sem título salvo ao lado da mídia (arquivo .json)"
+        }
+      },
+      "judgement": {
+        "verdict": "not_executed",
+        "error_class": null,
+        "critical": false
+      },
+      "elapsed_s": 1.79
+    }
+  ],
+  "file": "/root/scene_director_lab/results/bench_offline_20261222T003615Z.json"
+}

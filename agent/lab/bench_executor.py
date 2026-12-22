@@ -7,7 +7,8 @@ Modos:
   real     roda o Diretor com o Gemini. Só com --i-authorize-gemini. Uma chave por grupo de cenários
            (sem somar cotas) e parada no primeiro 429/5xx/erro de rede.
 
-Mídias e resultados ficam em LAB_HOME (padrão ~/scene_director_lab), nunca em /tmp nem no repositório.
+O piloto NASA usa --pilot nasa, mídias locais em agent/lab/media e resultados em LAB_HOME.
+Os 11 cenários históricos permanecem inalterados e não são executados com --pilot nasa.
 Um resultado só existe quando o cenário foi executado: nada aqui preenche decisão simulada.
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import scene_director_lab as lab
 
 def home(): return Path(os.environ.get("LAB_HOME") or Path.home() / "scene_director_lab")
-def media_dir(): return home() / "media"
+def media_dir(): return Path(__file__).resolve().parent / "media"
 def results_dir(): return home() / "results"
 
 DM = "https://www.dailymotion.com/video/"
@@ -73,9 +74,36 @@ SCENARIOS = [
      "expect": {"status": "approved", "candidate": "tobey_train", "window": [235, 277], "window_verified": False}},
 ]
 
+NASA_BASE = "https://archive.org/download/NASA-Ultra-High-Definition/"
+NASA_MEDIA = {
+    "nasa_water_paddles": {"file": "Hydrophobic_Paddles_H264_YouTube_720p_HD.mp4", "kind": "video",
+        "source": NASA_BASE + "Hydrophobic_Paddles_H264_YouTube_720p_HD.mp4",
+        "seen": "Quadros locais: raquetes e esfera transparente entre 35 e 57 s; gabarito humano pendente."},
+    "nasa_lettuce": {"file": "Red_Lettuce720P.mp4", "kind": "video",
+        "source": NASA_BASE + "Red_Lettuce720P.mp4",
+        "seen": "Quadros locais: manuseio e consumo de folhas por tripulantes; identidade humana pendente."},
+}
+NASA_REQUEST = {"narration": "Scott Kelly rebate uma esfera de água flutuante utilizando duas raquetes hidrofóbicas.",
+    "subjects": ["Scott Kelly"], "subject_aliases": {},
+    "action": "Scott Kelly bouncing a floating sphere of water between two hydrophobic paddles",
+    "work": "International Space Station water demonstration", "duration_s": 5, "media_rule": "video_only"}
+NASA_SCENARIOS = [
+    {"n": 1, "id": "p1_nasa_water_paddles", "group": "positive", "tests": ["identity", "action", "context", "temporal"],
+     "title": "NASA: Scott Kelly e raquetes com água", "scene": NASA_REQUEST, "pool": ["nasa_water_paddles"],
+     "expect": {"status": "approved", "candidate": "nasa_water_paddles", "window": [35, 57], "window_verified": False},
+     "reference": {"human_verified": False, "identity_verified": False, "reviewer": "assistant_frame_inspection",
+         "evidence": "results/nasa_visual/water_boundaries.jpg", "note": "35–57 s = região com evidência amostrada, não limites exatos da ação."}},
+    {"n": 2, "id": "n3_nasa_wrong_action", "group": "negative", "tests": ["identity", "action", "context", "uncertainty"],
+     "title": "NASA: folhas de alface, não pingue-pongue com água", "scene": NASA_REQUEST, "pool": ["nasa_lettuce"],
+     "expect": {"status": "needs_review"},
+     "reference": {"human_verified": False, "identity_verified": False, "reviewer": "assistant_frame_inspection",
+         "evidence": "results/nasa_visual/lettuce_contact.jpg", "observed_timestamps": [10, 30, 50, 70, 100, 140, 200],
+         "note": "Há vários tripulantes; atribuição individual de cada ação precisa de confirmação humana."}},
+]
+
 def media_record(key, mdir=None):
     """Identidade da mídia medida agora: arquivo, hash, resolução, duração. Ausente = present False."""
-    m, mdir = MEDIA[key], Path(mdir or media_dir())
+    m, mdir = (NASA_MEDIA if key in NASA_MEDIA else MEDIA)[key], Path(mdir or media_dir())
     path = mdir / m["file"]
     rec = {"key": key, "kind": m["kind"], "source": m["source"], "file": str(path), "present": path.is_file() and path.stat().st_size > 0}
     if not rec["present"]: return rec
@@ -139,6 +167,7 @@ def run_scenario(sc, llm=None, mdir=None, work=None):
     recs = [media_record(k, mdir) for k in sc["pool"]]
     out = {"n": sc["n"], "id": sc["id"], "group": sc["group"], "tests": sc["tests"], "title": sc["title"], "expected": sc["expect"], "media": recs,
            "executed": False, "obtained": None, "blocked_by": None}
+    if "reference" in sc: out["reference"] = sc["reference"]
     missing = [r["key"] for r in recs if not r["present"]] + [r["key"] + " (ilegível)" for r in recs if r["present"] and not r.get("readable")]
     if missing:
         out["blocked_by"] = "media_missing: " + ", ".join(missing)
@@ -180,11 +209,11 @@ def environment():
             "limits": lab.LIMITS, "min_short_side": lab.MIN_SHORT_SIDE, "max_frames": lab.MAX_FRAMES,
             "frozen_thresholds": [lab.FROZEN_MEAN, lab.FROZEN_CHANGED, lab.LOW_MOTION_MEAN], "models": lab.MODELS}
 
-def run_all(mode="offline", llm_for=None, only=None, mdir=None, out_dir=None, save=True):
+def run_all(mode="offline", llm_for=None, only=None, mdir=None, out_dir=None, save=True, scenarios=None):
     """llm_for(scenario) devolve o LLM do cenário (ou None). No modo offline é sempre None."""
     out_dir = Path(out_dir or results_dir()); stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     work, rows, stopped = out_dir / f"evidence_{mode}_{stamp}", [], None
-    for sc in SCENARIOS:
+    for sc in SCENARIOS if scenarios is None else scenarios:
         if only and sc["id"] not in only and str(sc["n"]) not in only: continue
         llm = llm_for(sc) if (llm_for and mode != "offline" and not stopped) else None
         row = run_scenario(sc, llm, mdir, work)
@@ -200,11 +229,12 @@ def run_all(mode="offline", llm_for=None, only=None, mdir=None, out_dir=None, sa
         Path(report["file"]).write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     return report
 
-def status(mdir=None):
+def status(mdir=None, nasa=False):
     rows = []
-    for k, m in MEDIA.items():
+    catalog, scenarios = (NASA_MEDIA, NASA_SCENARIOS) if nasa else (MEDIA, SCENARIOS)
+    for k, m in catalog.items():
         r = media_record(k, mdir)
-        rows.append({**r, "seen": m["seen"], "used_by": [s["id"] for s in SCENARIOS if k in s["pool"]]})
+        rows.append({**r, "seen": m["seen"], "used_by": [s["id"] for s in scenarios if k in s["pool"]]})
     return rows
 
 def gemini_for(keys):
@@ -217,20 +247,23 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Bancada do Diretor de Cena (laboratório isolado)")
     ap.add_argument("mode", choices=["status", "offline", "real"])
     ap.add_argument("--only", nargs="*", help="ids ou números dos cenários")
+    ap.add_argument("--pilot", choices=["nasa"], help="somente os dois cenários NASA; preserva a bancada histórica")
     ap.add_argument("--i-authorize-gemini", action="store_true", help="obrigatório no modo real: consome cota das chaves Gemini")
     a = ap.parse_args(argv)
     if a.mode == "status":
-        for r in status():
+        for r in status(nasa=a.pilot == "nasa"):
             print(("OK      " if r.get("readable") else "FALTA   " if not r["present"] else "ILEGÍVEL"), r["key"], "->", r["file"],
                   f"{r.get('width')}x{r.get('height')} {r.get('duration_s')}s" if r.get("readable") else "| origem: " + r["source"])
         return 0
     llm_for = None
     if a.mode == "real":
+        if a.pilot == "nasa" and any(not s["reference"]["human_verified"] for s in NASA_SCENARIOS):
+            print("Piloto NASA bloqueado: gabarito e identidades aguardam confirmação humana. Nenhuma chamada foi feita."); return 2
         keys = lab.Gemini().keys
         if not a.i_authorize_gemini or not keys:
             print("Modo real recusado: exige --i-authorize-gemini e chaves em GEMINI_API_KEYS. Nenhuma chamada foi feita."); return 2
         llm_for = gemini_for(keys)
-    rep = run_all(a.mode, llm_for, a.only)
+    rep = run_all(a.mode, llm_for, a.only, scenarios=NASA_SCENARIOS if a.pilot == "nasa" else None)
     print(json.dumps(rep["summary"], ensure_ascii=False, indent=1)); print("Relatório:", rep["file"])
     return 0
 

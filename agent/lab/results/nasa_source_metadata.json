@@ -1,0 +1,55 @@
+{
+  "source": "https://archive.org/details/NASA-Ultra-High-Definition",
+  "metadata": {
+    "identifier": "NASA-Ultra-High-Definition",
+    "mediatype": "movies",
+    "collection": [
+      "jsc-pao-video-collection",
+      "nasa"
+    ],
+    "creator": "NASA",
+    "description": "<p style=\"font-size:16px;\">\n<b>RED 4K Video of Colorful Liquid in Space</b></p>\n<p>\nDownload Options: <br />\nUltra High Definition (49 Mbps): 428 MB | 4096 x 2160 \u203a <a href=\"https://archive.org/download/NASA-Ultra-High-Definition/Scott4kUhd.mov\" rel=\"ugc nofollow\">download</a>\n</p>\n<p>\nAstronauts on the International Space Station dissolved an effervescent tablet in a floating ball of water, and captured images using a camera capable of recording four times the resolution of normal high-definition cameras. The higher resolution images and higher frame rate videos can reveal more information when used on science investigations, giving researchers a valuable new tool aboard the space station. This footage is one of the first of its kind. The cameras are being evaluated for capturing science data and vehicle operations.\n</p>\n\n\n<p style=\"font-size:16px;\">\n<b>First Space Harvest Meal Captured in 4K Ultra High Definition\n</b></p>\n<p>\nDownload Options: <br />\nUltra High Definition (20 Mbps): 496 MB | 3840 x 2160 \u203a <a href=\"https://archive.org/download/NASA-Ultra-High-Definition/Red_Lettuce4K.mp4\" rel=\"ugc nofollow\">download</a>\nHigh Definition 1080p (5.7 Mbps): 135 MB | 3840 x 2160 \u203a <a href=\"https://archive.org/download/NASA-Ultra-High-Definition/Red_Lettuce1080p.mp4\" rel=\"ugc nofollow\">download</a>\nHigh Definition 720p (2.7 Mbps): 67 MB | 3840 x 2160 \u203a <a href=\"https://archive.org/download/NASA-Ultra-High-Definition/Red_Lettuce720P.mp4\" rel=\"ugc nofollow\">download</a>\n</p>\n<p>\nFor the first time ever, fresh food grown in the microgravity environment of space is on the menu for NASA astronauts aboard the International Space Station. Expedition 44 crew members Scott Kelly, Kjell Lindgren and Kimiya Yui sampled the red romaine lettuce which was grown as part of the Veggie experiment after it had spent 33 days growing aboard the station. \nNASA is maturing Veggie technology aboard the space station to provide future pioneers with a sustainable food supplement \u2013 a critical part of NASA\u2019s Journey to Mars. As NASA moves toward long-duration exploration missions farther into the solar system, Veggie will be a resource for crew food growth and consumption. It also could be used by astronauts for recreational gardening activities during deep space missions.\nThe higher resolution images and higher frame rate 4K videos can reveal more information when used on science investigations, giving researchers a valuable new tool aboard the space station. \nMusic: Dexter Britain - Slow Motion Strut Version Two\nhttp://dexterbritain.co.uk/\n</p>\n<p style=\"font-size:16px;\">\n<b>RED 4K Camera Captures Riveting Footage of Unique Fluid Behavior in Space Laboratory</b></p>\n<p>\nDownload Options: <br />\nHigh Definition (HD): 603 MB | 3840 x 2160 \u203a <a href=\"https://archive.org/download/NASA-Ultra-High-Definition/RED_4K_Camera_Captures_Riveting_Footage_of_Unique_Fluid_Behavior_in_Space_Laboratory.mp4\" rel=\"ugc nofollow\">download</a>\n</p>\n<p>\nAstronauts on the International Space Station dissolved an effervescent tablet in a floating ball of water, and captured images using a camera capable of recording four times the resolution of normal high-definition cameras. The higher resolution images and higher frame rate videos can reveal more information when used on science investigations, giving researchers a valuable new tool aboard the space station. This footage is one of the first of its kind. The cameras are being evaluated for capturing science data and vehicle operations by engineers at NASA's Marshall Space Flight Center in Huntsville, Alabama. \n</p><p>\nRead more:\n<a href=\"http://www.nasa.gov/mission_pages/station/research/news/red_epic_dragon_camera\" rel=\"ugc nofollow\">http://www.nasa.gov/mission_pages/station/research/news/red_epic_dragon_camera</a>\n</p>",
+    "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+    "scanner": "Internet Archive HTML5 Uploader 1.6.3",
+    "subject": [
+      "NASA",
+      "UHD Resource Reel"
+    ],
+    "title": "NASA Ultra High Definition",
+    "publicdate": "2015-06-10 13:46:53",
+    "uploader": "john.l.stoll@nasa.gov",
+    "addeddate": "2015-06-10 13:46:53",
+    "sound": "sound",
+    "color": "color",
+    "closed_captioning": "no",
+    "backup_location": "ia905306_28"
+  },
+  "files": [
+    {
+      "name": "Hydrophobic_Paddles_H264_YouTube_720p_HD.mp4",
+      "source": "original",
+      "mtime": "1453319731",
+      "size": "114130656",
+      "md5": "64bf67c86766d36484340f66c0d13d66",
+      "crc32": "24b23f34",
+      "sha1": "57807adc2e87f07d0c46d1478021ab168b74c6ae",
+      "format": "MPEG4",
+      "length": "64.94",
+      "height": "720",
+      "width": "1280"
+    },
+    {
+      "name": "Red_Lettuce720P.mp4",
+      "source": "original",
+      "format": "MPEG4",
+      "length": "203.39",
+      "height": "720",
+      "width": "1280",
+      "mtime": "1439409449",
+      "size": "70071028",
+      "md5": "c86dd8a3d79feaf55b9267345f1de91d",
+      "crc32": "3d65b6eb",
+      "sha1": "bfb585c6823106b2ee8f5455920ad13705481de9"
+    }
+  ]
+}

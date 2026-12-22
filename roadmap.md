@@ -1,5 +1,11 @@
 # Roadmap — Estúdio Inteligente (V3 + V2 + Multifaixa + Biblioteca)
 
+## Scene Director Lab — preparação NASA (sem Gemini)
+- [x] Baixar por HTTP direto e validar as duas mídias autorizadas em agent/lab/media (tamanho/MD5, 720p e decodificação integral).
+- [x] Registrar evidências temporais e catálogo explícito do piloto, preservando os cenários anteriores; gabarito humano continua pendente.
+- [x] Executar suíte do laboratório (75 aprovados) e somente os dois cenários NASA em modo offline (16/16 quadros; nenhuma decisão IA).
+- [ ] Piloto real — aguarda autorização separada e confirmação humana do gabarito; não executar nesta sessão.
+
 ## Etapa 5 — execução controlada atual (sem VIA/NLE/banco)
 - [x] Aprovação por título/histórico removida; candidatos pendentes preservados na retomada, piloto para em revisão e servidor bloqueia IA; testes locais direcionados aprovados.
 - [ ] Distribuição dessas correções no ZIP e homologação Windows — não autorizadas nesta sessão; pacote oficial permanece anterior.
