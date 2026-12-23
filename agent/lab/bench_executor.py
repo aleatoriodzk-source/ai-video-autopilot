@@ -16,6 +16,7 @@ import argparse, json, os, platform, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import scene_director_lab as lab
+import media_prep
 
 def home(): return Path(os.environ.get("LAB_HOME") or Path.home() / "scene_director_lab")
 def media_dir(): return Path(__file__).resolve().parent / "media"
@@ -106,11 +107,15 @@ def media_record(key, mdir=None):
     m, mdir = (NASA_MEDIA if key in NASA_MEDIA else MEDIA)[key], Path(mdir or media_dir())
     path = mdir / m["file"]
     rec = {"key": key, "kind": m["kind"], "source": m["source"], "file": str(path), "present": path.is_file() and path.stat().st_size > 0}
-    if not rec["present"]: return rec
+    if not rec["present"]:
+        if key in NASA_MEDIA: rec["preparation_required"] = media_prep.INSTRUCTION
+        return rec
     side = mdir / (path.stem + ".json")  # metadado opcional salvo no download (título, canal)
     try: rec["meta"] = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
     except Exception: rec["meta"] = {}
     try:
+        if key in NASA_MEDIA:
+            media_prep.fingerprint(path, media_prep.MEDIA[key])
         if m["kind"] == "image":
             _, w, h = lab.image_frame(path); rec.update(width=w, height=h, duration_s=0.0)
         else:
@@ -119,6 +124,7 @@ def media_record(key, mdir=None):
         rec["readable"] = rec["short_side"] > 0 and (m["kind"] == "image" or rec["duration_s"] > 0)
     except Exception as e:
         rec.update(readable=False, error=f"{type(e).__name__}: {e}"[:160])
+        if key in NASA_MEDIA: rec["preparation_required"] = media_prep.INSTRUCTION
     return rec
 
 def preflight(rec, work):
@@ -171,6 +177,8 @@ def run_scenario(sc, llm=None, mdir=None, work=None):
     missing = [r["key"] for r in recs if not r["present"]] + [r["key"] + " (ilegível)" for r in recs if r["present"] and not r.get("readable")]
     if missing:
         out["blocked_by"] = "media_missing: " + ", ".join(missing)
+        if any(r.get("preparation_required") for r in recs):
+            out["preparation_required"] = media_prep.INSTRUCTION
     else:
         out["preflight"] = {r["key"]: preflight(r, work) for r in recs}
         out["legacy_selector"] = {r["key"]: legacy_view(sc, r) for r in recs}
@@ -254,6 +262,7 @@ def main(argv=None):
         for r in status(nasa=a.pilot == "nasa"):
             print(("OK      " if r.get("readable") else "FALTA   " if not r["present"] else "ILEGÍVEL"), r["key"], "->", r["file"],
                   f"{r.get('width')}x{r.get('height')} {r.get('duration_s')}s" if r.get("readable") else "| origem: " + r["source"])
+            if r.get("preparation_required"): print(r["preparation_required"])
         return 0
     llm_for = None
     if a.mode == "real":

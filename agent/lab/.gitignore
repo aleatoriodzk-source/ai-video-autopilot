@@ -1,0 +1,3 @@
+# Mídia local recuperável por media_prep.py; nunca enviar MP4 ao Git.
+/media/
+*.mp4
