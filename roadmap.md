@@ -1,7 +1,8 @@
 # Roadmap — Estúdio Inteligente (V3 + V2 + Multifaixa + Biblioteca)
 
 ## Scene Director Lab — preparação NASA (sem Gemini)
-- [ ] Recuperação NASA: preparador HTTP atômico, hashes fixados, MP4 ignorados localmente, testes e nova extração offline.
+- [x] Preparador NASA HTTP isolado, hashes fixados, MP4 ignorados localmente e suíte completa (91 aprovados).
+- [ ] Recuperar ambas as mídias NASA: alface validada e 8/8 quadros offline; raquetes bloqueadas por download_timeout. Aguarda nova preparação da fonte/rede, sem piloto real.
 - [x] Baixar por HTTP direto e validar as duas mídias autorizadas em agent/lab/media (tamanho/MD5, 720p e decodificação integral).
 - [x] Registrar evidências temporais e catálogo explícito do piloto, preservando os cenários anteriores; gabarito humano continua pendente.
 - [x] Executar suíte do laboratório (75 aprovados) e somente os dois cenários NASA em modo offline (16/16 quadros; nenhuma decisão IA).

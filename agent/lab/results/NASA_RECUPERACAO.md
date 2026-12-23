@@ -45,3 +45,20 @@ Estes valores são assinaturas esperadas do relatório anterior. Uma nova execu�
 
 Os 11 cenários históricos, os dois cenários NASA, as janelas preliminares e os bloqueios humanos foram preservados. Nenhum validador do Diretor foi alterado. A preparação não importa produção, Diretor ou Gemini.
 Gabarito temporal e identidade humana continuam não verificados. Persistem a autorização separada para Gemini, a adaptação isolada dos limites de chamadas/timeout antes do piloto real e a ressalva sobre direitos da trilha de terceiros da alface. As fontes e condições já documentadas em `NASA_PREPARACAO.md` continuam sendo referências, não garantia irrestrita de direitos. Nenhuma nova identidade ou janela foi afirmada nesta recuperação.
+
+## Resultado final desta recuperação — 23/12/2026 UTC
+
+A suíte completa terminou com **91 aprovados, zero reprovados, em 64,71 s** (`PYTHONDONTWRITEBYTECODE=1 pytest agent/lab -q -p no:cacheprovider`).
+
+A operação HTTP terminou com código 2 após 10m16s; diagnóstico original em `nasa_recovery_validation.json`:
+
+- Raquetes/água: `MediaError: download_timeout`. O arquivo excedeu o limite total de 600 s. Nenhum MP4 incompleto foi publicado; mídia final continua ausente. Não foi feito novo download após essa falha.
+- Alface: **70071028 bytes**, SHA-256 **893ff20f146f58e9265e3dc38e3ebf4574dc5d2936c41cab587677eb0c7c7c6d**, **1280×720**, **23,976025 fps**, **203,392 s**, **H.264**. Tamanho/hash conferidos, container MP4 e decodificação integral de vídeo/áudio válidos. Copiada após o término para `agent/lab/media/Red_Lettuce720P.mp4`; nova execução `prepare_one` confirmou `reused_local`, sem HTTP.
+
+O offline foi executado somente com `NASA_SCENARIOS`, usando as mídias em `agent/lab/media/`. Relatório: `nasa_recovery_offline.json`.
+
+- Positivo: `media_missing: nasa_water_paddles`, `obtained: null`, `not_executed`.
+- Negativo: **8/8 quadros reais extraídos**, nenhuma falha, `gemini_not_called: modo offline`, `obtained: null`, `not_executed`.
+- Total: dois cenários, zero decisões, zero aprovações/reprovações, zero multimodal real, zero simulações.
+
+A tarefa **não atende ainda ao critério de duas mídias disponíveis**. O próximo passo é uma nova preparação autorizada do arquivo das raquetes quando a fonte/rede conseguir completar a transferência dentro do limite; o arquivo da alface pode ser reutilizado enquanto permanecer no ambiente. Não foi alterado o timeout para contornar a falha, nem o piso de qualidade. Persistência física após reinício não é garantida.

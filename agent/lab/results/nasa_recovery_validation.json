@@ -1,0 +1,36 @@
+{
+  "media": [
+    {
+      "key": "nasa_water_paddles",
+      "file": "/tmp/nasa-recovery/media/Hydrophobic_Paddles_H264_YouTube_720p_HD.mp4",
+      "url": "https://archive.org/download/NASA-Ultra-High-Definition/Hydrophobic_Paddles_H264_YouTube_720p_HD.mp4",
+      "status": "error",
+      "error": "MediaError: download_timeout",
+      "gemini_called": false
+    },
+    {
+      "status": "ready",
+      "bytes": 70071028,
+      "sha256": "893ff20f146f58e9265e3dc38e3ebf4574dc5d2936c41cab587677eb0c7c7c6d",
+      "width": 1280,
+      "height": 720,
+      "fps": 23.976025285954147,
+      "fps_fraction": "109710000/4575821",
+      "duration_s": 203.392,
+      "codec": "h264",
+      "format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "full_decode_ok": true,
+      "key": "nasa_lettuce",
+      "file": "/tmp/nasa-recovery/media/Red_Lettuce720P.mp4",
+      "source": "Internet Archive / NASA-Ultra-High-Definition",
+      "url": "https://archive.org/download/NASA-Ultra-High-Definition/Red_Lettuce720P.mp4",
+      "method": "downloaded_http",
+      "prepared_utc": "2026-12-23T00:45:14Z",
+      "integrity_verified": true,
+      "human_verified": false,
+      "gemini_called": false
+    }
+  ],
+  "gemini_called": false,
+  "recovery": "Arquivos locais n\u00e3o t\u00eam persist\u00eancia garantida. Reexecute este preparador ap\u00f3s reiniciar; exige rede e fonte dispon\u00edvel."
+}
