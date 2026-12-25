@@ -23,7 +23,7 @@ import scene_director_lab as lab
 DECISIONS = ("APPROVED", "REJECTED", "NEEDS_MORE_ANALYSIS", "NEEDS_REVIEW")
 ABSTAIN = {"NEEDS_MORE_ANALYSIS", "NEEDS_REVIEW"}
 MATCH_FIELDS = ("subject_match", "action_match", "context_match", "temporal_match", "dna_match")
-MAX_REAL_CALLS, TIMEOUT_S, TS_TOL = 5, 45, 0.5
+MAX_REAL_CALLS, TIMEOUT_S, TS_TOL = 5, 30, 0.5
 INDEPENDENCE_NOTE = ("Os 5 cenários executáveis usam apenas 2 vídeos NASA (b1 = alface; b2, b5, b7 e b8 = trechos do mesmo vídeo "
                      "das raquetes). São 5 avaliações, não 5 mídias independentes.")
 
