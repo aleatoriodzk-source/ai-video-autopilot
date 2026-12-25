@@ -125,11 +125,21 @@ def media_dir(): return Path(__file__).resolve().parent / "media"
 
 def plan_times(sc, duration_s):
     """Amostragem em duas camadas, sempre em timestamps absolutos: direcionada (dentro da janela pedida) e
-    distribuída (vídeo inteiro). Devolve [(t, inside_window)] em ordem, sem repetição."""
+    distribuída (trechos externos quando há janela, vídeo inteiro caso contrário).
+    Devolve [(t, inside_window)] em ordem, sem repetição."""
     smp, w = sc.get("sampling") or {}, sc.get("window")
     a, b = (float(w[0]), min(float(w[1]), duration_s)) if w else (0.0, duration_s)
     inside = lab.spread(a, b, smp.get("window", 8)) if w and smp.get("window") else []
-    over = lab.spread(0.0, duration_s, smp["overview"]) if smp.get("overview") else []
+    # O catálogo deste benchmark pede até 12 quadros de panorama; lab.spread limita a 8.
+    count = int(smp.get("overview") or 0)
+    over = [round(duration_s * (i + 0.5) / count, 2) for i in range(count)]
+    if w and over:
+        spans = [(lo, hi) for lo, hi in ((0.0, a), (b, duration_s)) if hi > lo]
+        count = len(over)
+        over = []
+        for idx, (lo, hi) in enumerate(spans):
+            n = count // len(spans) + (idx < count % len(spans))
+            over.extend(round(lo + (hi - lo) * (i + 0.5) / n, 2) for i in range(n))
     times = sorted(set(inside) | set(over))
     return [(t, (a <= t <= b) if w else True) for t in times]
 
@@ -211,7 +221,9 @@ def run_scenario(sc, client, mdir, work, catalog=None):
         row.update(status="skipped_manual_lock", note="escolha manual não é reavaliada: zero chamadas"); return row
     if not sc.get("media"):
         row["missing_reason"] = sc.get("missing_reason", "sem mídia definida"); return row
-    m = (catalog or MEDIA)[sc["media"]]
+    m = (MEDIA if catalog is None else catalog).get(sc["media"])
+    if m is None:
+        row["missing_reason"] = "mídia ausente no catálogo"; return row
     path = Path(mdir or media_dir()) / m["file"]
     row["media_file"], row["media_source"] = str(path), m.get("source")
     if not path.is_file() or not path.stat().st_size:

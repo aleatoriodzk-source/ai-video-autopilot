@@ -89,6 +89,8 @@ def test_sampling_is_directed_and_distributed_with_absolute_timestamps():
     ins = [t for t, i in plan if i]; out = [t for t, i in plan if not i]
     assert len(ins) >= 8 and all(40 <= t <= 57 for t in ins) and out and min(out) < 40 and max(out) > 57
     assert [t for t, _ in plan] == sorted({t for t, _ in plan})
+    assert len(ins) == 8 and len(out) == 4
+    assert sum(t < 40 for t in out) == 2 and sum(t > 57 for t in out) == 2
     whole = b.plan_times(scen(window=None, sampling={"window": 0, "overview": 12}), 203.4)
     assert len(whole) == 12 and all(i for _, i in whole) and whole[0][0] < 20 and whole[-1][0] > 180
 
@@ -119,9 +121,14 @@ def test_dry_mode_and_missing_media_never_call_or_decide(video, tmp_path):
     rep = run(video, tmp_path, fake, [scen(), scen(id="t2", media=None, missing_reason="x"), scen(id="t3", media="gone")], mode="dry")
     assert fake.calls == [] and [r["status"] for r in rep["scenarios"]] == ["not_executed", "media_missing", "media_missing"]
     assert all(r["final_decision"] is None and r["judgement"] is None for r in rep["scenarios"])
-    b.CAT_GONE = None
     rep = b.run_all("real", fake, mdir=video, out_dir=tmp_path, scenarios=[scen(id="t3", media="gone")], catalog={"gone": {"file": "nope.mp4"}}, save=False)
     assert fake.calls == [] and rep["scenarios"][0]["status"] == "media_missing"
+    for catalog in ({}, CAT):
+        rep = b.run_all("real", fake, mdir=video, out_dir=tmp_path, scenarios=[scen(id="t3", media="gone")], catalog=catalog, save=False)
+        row = rep["scenarios"][0]
+        assert row["status"] == "media_missing" and row["missing_reason"] == "mídia ausente no catálogo"
+        assert row["real"] is False and all(row[k] is None for k in ("model_decision", "final_decision", "judgement", "call"))
+        assert fake.calls == []
 
 def test_hash_mismatch_blocks_scenario(video, tmp_path):
     fake = Fake(answer())
