@@ -24,6 +24,85 @@ _CACHE_LOCK = threading.RLock()
 _SELECTION_LOCK = threading.RLock()
 _QUERY_LOCKS = {}
 
+class UsedIntervals:
+    """Trechos já usados por fonte canônica. O mesmo vídeo serve outra cena quando o intervalo é diferente;
+    fonte que falhou (download, resolução, trecho inválido) fica bloqueada e não é processada de novo."""
+    GAP = 0.5
+
+    def __init__(self, legacy=None):
+        self.spans, self.dead, self.busy, self.legacy, self.skipped = {}, set(), set(), legacy, 0
+
+    @staticmethod
+    def key(source):
+        from selection_rules import canonical_source
+        return canonical_source(source)
+
+    def blocked(self, source):
+        with _SELECTION_LOCK:
+            k = self.key(source)
+            return k in self.dead or (self.legacy is not None and k.split(":", 1)[-1] in self.legacy)
+
+    def block(self, source):
+        with _SELECTION_LOCK:
+            k = self.key(source)
+            self.dead.add(k)
+            self.busy.discard(k)
+            if self.legacy is not None:
+                self.legacy.add(k.split(":", 1)[-1])
+
+    def acquire(self, source):
+        """Exclusividade enquanto a fonte inteira é baixada/analisada; False = duplicata em andamento ou bloqueada."""
+        with _SELECTION_LOCK:
+            k = self.key(source)
+            if self.blocked(source) or k in self.busy:
+                self.skipped += 1
+                return False
+            self.busy.add(k)
+            return True
+
+    def done(self, source):
+        with _SELECTION_LOCK:
+            self.busy.discard(self.key(source))
+
+    def used(self, source):
+        with _SELECTION_LOCK:
+            return list(self.spans.get(self.key(source), ()))
+
+    def free(self, source, start, end):
+        with _SELECTION_LOCK:
+            return not self.blocked(source) and not any(start < b + self.GAP and a < end + self.GAP for a, b in self.used(source))
+
+    def reserve(self, source, start, end):
+        with _SELECTION_LOCK:
+            if end <= start or not self.free(source, start, end):
+                self.skipped += 1
+                return False
+            self.spans.setdefault(self.key(source), []).append((float(start), float(end)))
+            return True
+
+    def release(self, source, start, end):
+        with _SELECTION_LOCK:
+            spans = self.spans.get(self.key(source), [])
+            if (float(start), float(end)) in spans:
+                spans.remove((float(start), float(end)))
+
+    def seed(self, url, secs):
+        """Cena já publicada (retomada): reserva o trecho dela; sem instante conhecido, a fonte não é reutilizada."""
+        k = self.key(url)
+        if not k.startswith(("yt:", "tt:")):
+            return
+        m = re.search(r"[?&]t=(\d+)", str(url))
+        if m:
+            t = float(m.group(1))
+            self.reserve(k, max(0.0, t - 1.0), t + float(secs) + 1.0)
+        else:
+            self.block(k)
+
+
+def _intervals(used):
+    return used if isinstance(used, UsedIntervals) else UsedIntervals(legacy=used)
+
+
 class _Recent(list):
     """Snapshot reads and appends, never a live view during worker publication."""
     def __getitem__(self, key):
@@ -639,27 +718,41 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
     entries = [e for _, e in sorted(eligible, key=lambda item: -item[0])]
     from concurrent.futures import ThreadPoolExecutor
 
+    reg = _intervals(used)
+
     def plan(e):
+        """Reserva um trecho livre do vídeo (não o vídeo inteiro): outra cena pode usar outro intervalo dele."""
         vid, dur = e.get("id"), e.get("duration")
-        with _SELECTION_LOCK:
-            if not vid or vid in used or (dur and (dur < 5 or dur > 1200)):
-                return None
-            used.add(vid)  # reserve before download; other scenes cannot race this candidate
+        if not vid or (dur and (dur < 5 or dur > 1200)):
+            return None
+        src = f"yt:{vid}"
+        known = bool(dur)
         dur = float(dur or 180)
-        if dur <= need + 1:
-            start = 0.0
-        elif dur <= 90:
-            start = round(random.uniform(0.5, max(0.5, min(dur * 0.66, dur - need - 0.5))), 1)
-        else:
-            start = round(random.uniform(dur * 0.2, max(dur * 0.2, dur * 0.6 - need)), 1)
-        extra = min(12.0, max(0.0, dur - start - need))  # janela maior p/ re-scan local sem novo download
-        return e, vid, start, extra
+        with _SELECTION_LOCK:
+            if reg.blocked(src):
+                return None
+            # Clipe curto ainda sem uso: baixa inteiro e reserva só a janela escolhida depois da análise local.
+            if known and dur <= 60 and not reg.used(src):
+                return (e, vid, 0.0, 0.0, True, None) if reg.acquire(src) else None
+            for _ in range(12):
+                if dur <= need + 1:
+                    start = 0.0
+                elif dur <= 90:
+                    start = round(random.uniform(0.5, max(0.5, min(dur * 0.66, dur - need - 0.5))), 1)
+                else:
+                    start = round(random.uniform(dur * 0.2, max(dur * 0.2, dur * 0.6 - need)), 1)
+                extra = min(12.0, max(0.0, dur - start - need))  # janela maior p/ re-scan local sem novo download
+                span = (start, start + need + extra)
+                if reg.reserve(src, *span):
+                    return e, vid, start, extra, False, span
+                if dur <= need + 1:
+                    break
+        return None
 
     def fetch(pl, k):
-        e, vid, start, extra = pl
+        e, vid, start, extra, full, _span = pl
         raw = out.with_name(f"{out.stem}_scan{k}.mp4")
         raw.unlink(missing_ok=True)
-        full = bool(e.get("duration")) and float(e["duration"]) <= 60
         if full:
             # Clipe curto: baixa inteiro (poucos MB, 2-3 s) e corta local — o YouTube não estrangula.
             try:
@@ -689,6 +782,16 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
         if len(plans) >= 5:  # até 5 vídeos diferentes antes de desistir do YouTube
             break
     # One candidate per scene; parallelism belongs to the outer scene pool, not nested batches.
+    untouched = list(plans)
+
+    def give_back():
+        # Candidato planejado e não processado devolve a reserva: não bane vídeo que nunca foi usado.
+        for pl in untouched:
+            if pl[5]:
+                reg.release(f"yt:{pl[1]}", *pl[5])
+            reg.done(f"yt:{pl[1]}")
+        untouched.clear()
+
     with ThreadPoolExecutor(max_workers=1) as ex:
         # Uma rodada só (3 candidatos): mais que isso aciona bloqueio do YouTube e trava a Etapa 5.
         # Um candidato por vez (sem rajada que bloqueia o YouTube); escuro/parado/erro → próximo vídeo.
@@ -696,14 +799,32 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
             res = list(ex.map(lambda t: fetch(*t), [(pl, i + j) for j, pl in enumerate(plans[i:i + 1])]))
             good = []
             for pl, raw, err, off in res:
-                with _SELECTION_LOCK:
-                    used.add(pl[1])
+                src = f"yt:{pl[1]}"
+                if pl in untouched:
+                    untouched.remove(pl)
                 if err:
+                    # Fonte que falhou não é baixada de novo por outra cena.
+                    if pl[5]:
+                        reg.release(src, *pl[5])
+                    reg.block(src)
                     runner.log(job, f"YouTube download {pl[1]}: {err}", "warn", "visuals")
-                elif off is None:
+                    continue
+                if off is None:
+                    # Clipe inteiro inválido bloqueia a fonte; em vídeo longo só o trecho analisado fica indisponível.
+                    if pl[4]:
+                        reg.block(src)
                     runner.log(job, f"cena {sc.get('idx', 0) + 1}: trecho escuro/parado em {pl[1]} — descartado localmente", "info", "visuals")
-                else:
-                    good.append((_BW_SCORE.get(str(raw), 0), pl, raw, off))
+                    continue
+                final = (round(pl[2] + off, 1), round(pl[2] + off, 1) + need)
+                with _SELECTION_LOCK:
+                    if pl[5]:
+                        reg.release(src, *pl[5])
+                    took = reg.reserve(src, *final)
+                    reg.done(src)
+                if not took:
+                    runner.log(job, f"cena {sc.get('idx', 0) + 1}: trecho {final[0]:.1f}s de {pl[1]} já usado por outra cena — descartado", "info", "visuals")
+                    continue
+                good.append((_BW_SCORE.get(str(raw), 0), pl, raw, off))
             good.sort(key=lambda g: -g[0])
             for _, _, raw, _ in good[1:]:
                 raw.unlink(missing_ok=True)
@@ -711,7 +832,7 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
                 raw.unlink(missing_ok=True)
             if not good:
                 continue
-            _, (e, vid, start, _x), raw, off = good[0]
+            _, (e, vid, start, _x, _full, _span), raw, off = good[0]
             out.unlink(missing_ok=True)
             try:
                 _run(["ffmpeg", "-y", "-ss", f"{off:.2f}", "-i", str(raw), "-t", f"{need:.2f}", "-c:v", "libx264",
@@ -721,7 +842,9 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
             raw.unlink(missing_ok=True)
             start = round(start + off, 1)
             if out.exists() and out.stat().st_size > 20000:
-                return {"id": f"yt:{vid}:{start}", "page": f"https://www.youtube.com/watch?v={vid}&t={int(start)}", "title": e.get("title") or "", "channel": e.get("channel") or e.get("uploader") or "", "selection": {"reason": "metadata_eligible_not_visual_approval", "visual_verified": False}}
+                give_back()
+                return {"interval": [start, round(start + need, 2)], "id": f"yt:{vid}:{start}", "page": f"https://www.youtube.com/watch?v={vid}&t={int(start)}", "title": e.get("title") or "", "channel": e.get("channel") or e.get("uploader") or "", "selection": {"reason": "metadata_eligible_not_visual_approval", "visual_verified": False}}
+    give_back()
     return None
 
 
@@ -756,19 +879,29 @@ def tiktok_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | N
         return None
     raw = out.with_name(out.stem + "_tt.mp4")
     fails = 0
+    reg = _intervals(used)
     for v in vids[:5]:
         vid = v["id"]
-        with _SELECTION_LOCK:
-            if vid in used:
-                continue
-            used.add(vid)
+        src, span = f"tt:{vid}", None
+        if not reg.acquire(src):
+            continue
         try:
             fetch_tiktok(v["url"], raw)
             dur = media.duration(raw)
-            start = round(random.uniform(0, max(0.0, dur - need - 0.5)), 1) if dur > need + 1 else 0.0
+            for _ in range(12):
+                start = round(random.uniform(0, max(0.0, dur - need - 0.5)), 1) if dur > need + 1 else 0.0
+                if reg.reserve(src, start, start + need):
+                    span = (start, start + need)
+                    break
+                if dur <= need + 1:
+                    break
+            if span is None:
+                runner.log(job, f"cena {sc.get('idx', 0) + 1}: TikTok {vid} sem trecho livre — já usado por outra cena", "info", "visuals")
+                continue
             _run(["ffmpeg", "-y", "-ss", f"{start}", "-i", str(raw), "-t", f"{need:.2f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(out)])
         except Exception as ex:
             fails += 1
+            reg.block(src)  # fonte que falhou não é baixada de novo por outra cena
             runner.log(job, f"TikTok download {vid}: {str(ex)[:150]}", "warn", "visuals")
             if "403" in str(ex) or fails >= 3:
                 runner._tt_blocked = True  # bloqueio: não perde mais tempo nas próximas cenas
@@ -776,10 +909,10 @@ def tiktok_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | N
             continue
         finally:
             raw.unlink(missing_ok=True)
+            reg.done(src)
         if out.exists() and out.stat().st_size > 20000 and _video_ok(out):
-            with _SELECTION_LOCK:
-                used.add(vid)
-            return {"id": f"tt:{vid}:{start}", "page": v["url"], "title": "", "channel": f"@{v['author']}"}
+            return {"interval": [span[0], round(span[1], 2)], "id": f"tt:{vid}:{start}", "page": v["url"], "title": "", "channel": f"@{v['author']}"}
+        reg.block(src)  # corte ilegível ou abaixo de 720p: fonte descartada
     return None
 
 
@@ -1120,7 +1253,7 @@ def _download_image(c, path, runner, job, idx):
 def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool = True):
     """Foto HD com relevância obrigatória: coleta candidatos de buscas ligadas à cena, rejeita comercial/homônimo/contexto
     errado pelo metadado ANTES de baixar, compara todos (exato > genérico, maior score) e só então baixa o melhor."""
-    from selection_rules import context_category, scene_context, scene_queries, relevance, aspect_class, landscape_budget
+    from selection_rules import canonical_source, context_category, scene_context, scene_queries, relevance, aspect_class, landscape_budget
     topic = prod.get("topic") or prod.get("title") or ""
     ctx = scene_context(sc, q)
     cat = context_category(topic, sc.get("narration") or "", ctx["query"]) if ctx["names"] else None
@@ -1140,9 +1273,10 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
             runner.log(job, f"cena {sc['idx'] + 1}: busca '{qq}' indisponível — {str(e)[:120]}", "warn", "visuals")
             continue
         for c in cands:
-            if c["id"] in seen_ids or c["id"] in recent[-window * 3:]:
-                continue
-            seen_ids.add(c["id"])
+            canon = canonical_source(c.get("url") or c["id"])
+            if c["id"] in seen_ids or canon in seen_ids or c["id"] in recent[-window * 3:]:
+                continue  # mesma imagem vinda de outra busca/endereço: não é avaliada nem baixada de novo
+            seen_ids.update((c["id"], canon))
             r = relevance(c, ctx, cat)
             if not r["ok"]:
                 reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
@@ -1520,8 +1654,7 @@ def pick_visuals(runner, job, ctx) -> None:
     window = s["visuals"].get("avoid_repeat_window", 4)
     uploads = [a for a in ctx["assets"] if a["source"] == "upload" and a["kind"] == "image" and a.get("storage_path")]
     recent = _Recent()
-    recent_imgs: list[tuple[str, str]] = []
-    yt_used: set = set()
+    yt_used = UsedIntervals()
     ai_used = 0
     topic = prod.get("topic") or prod.get("title") or ""
     image_only = bool((prod.get("settings") or {}).get("image_only"))
@@ -1559,14 +1692,17 @@ def pick_visuals(runner, job, ctx) -> None:
     pending = []
     for sc in ctx["scenes"]:
         cp = checkpoints[sc["id"]]
+        if cp.discarded:
+            runner.log(job, f"cena {sc['idx'] + 1}: checkpoint descartado ({cp.discarded}) — a cena será selecionada de novo", "warn", "visuals")
         recovered = cp.recover(ctx["assets"])
         if recovered:
             try:
                 cp.finish(runner, job, recovered)
                 completed[0] += 1
                 recent.append(cp.record.get("asset_id"))
-                if recovered.suffix != ".mp4":
-                    recent_imgs.append((str(work / recovered.name), _clean_q(_anchor(sc), topic)))
+                if recovered.suffix == ".mp4":
+                    kept = cp.record.get("asset") or next((a for a in ctx["assets"] if a["id"] == cp.record.get("asset_id")), None) or {}
+                    yt_used.seed(kept.get("source_url"), _scene_secs(sc))
                 runner.log(job, f"cena {sc['idx'] + 1}: checkpoint reaproveitado, sem download", step="visuals")
                 continue
             except Exception as exc:
@@ -1750,14 +1886,7 @@ def pick_visuals(runner, job, ctx) -> None:
                 chosen = pick_web_image(runner, job, q0, work, sc, prod, _Recent(), window, strict=False)
             except Exception as e:
                 runner.log(job, f"foto de garantia: {e}", "warn", "visuals")
-        with state_lock:
-            reusable = [path for path, query in recent_imgs if query == q0]
-        if not chosen and reusable and not dna_video_only(sc, prod):
-            import shutil as _sh
-            _sh.copyfile(reusable[-1], out)
-            aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "local_path": str(out), "description": "reaproveitada (Ken Burns)"})["id"]
-            chosen = {"id": aid, "key": f"reuse:{sc['idx']}"}
-            runner.log(job, f"cena {sc['idx'] + 1}: reaproveitada foto anterior com novo movimento (sem fundo neutro)", "warn", "visuals")
+        # Nunca empresta a foto de outra cena: sem mídia própria, a cena falha de forma explícita e vai para revisão.
         if not chosen:
             if dna_video_only(sc, prod):
                 raise NoMedia(f"cena {sc['idx'] + 1}: no_video_found — nenhum vídeo adequado (DNA video_only)")
@@ -1792,9 +1921,6 @@ def pick_visuals(runner, job, ctx) -> None:
             if sc.get("status") == "visual_ok":
                 plan_opts[sc["idx"]] = _po.option_a(chosen["id"], "video" if final.suffix == ".mp4" else "image",
                                                  chosen.get("query") or _anchor(sc), chosen.get("source") or "agente", chosen.get("url"))
-        if final.suffix != ".mp4":
-            with state_lock:
-                recent_imgs.append((str(final), _clean_q(_anchor(sc), topic)))
         _live_thumb(runner, work / f"img_{sc['idx']:03d}.jpg", chosen["id"], prod["id"], sc["idx"])
 
     failures = []

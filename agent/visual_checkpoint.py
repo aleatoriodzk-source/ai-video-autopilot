@@ -52,6 +52,10 @@ class SceneCheckpoint:
             inputs["plan_choice"] = choice
         signature = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()
         self.matches = previous.get("signature") == signature
+        # Journal de outra assinatura, ou pedido explícito sem journal que o comprove, nunca é adotado em silêncio.
+        explicit = bool(inputs["settings"]["scene_media"] or research or choice)
+        self.discarded = (None if self.matches else "assinatura diferente da cena atual" if previous.get("signature")
+                          else "pedido explícito sem registro" if explicit else None)
         if not self.matches:
             self.record = {"signature": signature, "requested_asset": requested,
                            "scene_id": scene["id"], "idx": scene["idx"], "attempts": 0, "state": "pending"}
@@ -97,8 +101,10 @@ class SceneCheckpoint:
                 if path.is_file() and digest(path) == self.record.get("sha256") and self.valid(path):
                     return path
         # Adopt only a published legacy scene, never an unregistered leftover download.
-        # Disco + banco: cena publicada (visual_ok + asset do próprio arquivo) é reaproveitada mesmo sem journal
-        # ou com journal de versão anterior — evita rebaixar dezenas de cenas prontas e duplicar assets.
+        # Disco + banco: cena publicada (visual_ok + asset do próprio arquivo) só é adotada quando não existe journal
+        # nem pedido explícito (mídia manual, pesquisa do editor, opção travada) — produções antigas seguem prontas.
+        if self.discarded:
+            return None
         if self.scene.get("status") == "visual_ok" and self.scene.get("asset_id"):
             asset = next((a for a in assets if a["id"] == self.scene["asset_id"]), None)
             if asset:

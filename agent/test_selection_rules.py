@@ -43,7 +43,8 @@ if __name__ == "__main__":
 
 
 class Resume(unittest.TestCase):
-    def test_cena_publicada_reaproveitada_mesmo_com_journal_antigo(self):
+    def test_cena_publicada_com_journal_de_outra_assinatura_e_descartada(self):
+        # S1: journal que não corresponde à cena atual nunca é adotado em silêncio (antes era reaproveitado).
         import tempfile, json
         from pathlib import Path
         from visual_checkpoint import SceneCheckpoint
@@ -57,5 +58,6 @@ class Resume(unittest.TestCase):
         cp.path.write_text(json.dumps({"signature": "versao-antiga", "file": "img_000.jpg", "sha256": "zz"}))
         cp2 = SceneCheckpoint(ctx, sc, lambda p: True)
         got = cp2.recover([{"id": "a1", "local_path": str(f)}])
-        self.assertEqual(got, f)
-        self.assertEqual(cp2.record["asset_id"], "a1")
+        self.assertIsNone(got)
+        self.assertEqual(cp2.discarded, "assinatura diferente da cena atual")
+        self.assertNotIn("asset_id", cp2.record)

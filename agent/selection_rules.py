@@ -578,3 +578,23 @@ def scene_queries(ctx: dict, q: str = "") -> list[str]:
             seen.add(k)
             res.append(" ".join(x.split()))
     return res[:5]
+
+
+def canonical_source(value) -> str:
+    """Identidade única da fonte: variações do mesmo endereço (watch/shorts/youtu.be, www, rastreadores) viram uma chave."""
+    from urllib.parse import urlsplit
+    s = str(value or "").strip()
+    m = re.match(r"^(yt|tt):([\w-]+)", s)
+    if m:
+        return f"{m.group(1)}:{m.group(2)}"
+    m = re.search(r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/)|youtu\.be/)([\w-]{11})", s)
+    if m:
+        return "yt:" + m.group(1)
+    m = re.search(r"tiktok\.com/[^?#]*?/video/(\d+)", s)
+    if m:
+        return "tt:" + m.group(1)
+    if "://" not in s:
+        return s
+    p = urlsplit(s)
+    query = "&".join(sorted(kv for kv in p.query.split("&") if kv and not re.match(r"(?i)(utm_\w+|fbclid|gclid|ref|si|feature)=", kv)))
+    return p.netloc.lower().removeprefix("www.") + p.path.rstrip("/") + ("?" + query if query else "")
