@@ -1148,15 +1148,39 @@ def _overlaps(a, b) -> bool:
     return sa == sb and a[-2] < b[-1] and b[-2] < a[-1]
 
 
-def free_master_shot(master: dict):
-    """Tomada mais longa não usada nem sobreposta a uma usada; None quando esgotou (nunca recicla)."""
+MASTER_EDGE = 0.1   # folga técnica em cada ponta da tomada (corte de cena impreciso)
+MASTER_FRAME = 0.1  # tolerância do arquivo: o FFmpeg arredonda a duração para quadros inteiros
+
+
+def free_master_shot(master: dict, need: float = 0.0, accept=None):
+    """Tomada mais longa não usada nem sobreposta a uma usada; None quando esgotou (nunca recicla).
+    Com `need`, só serve a tomada que cobre a fala inteira dentro dos próprios limites (folga MASTER_EDGE em cada
+    ponta); `accept` recusa a tomada cujo trecho já foi usado por outra cena, sem gastá-la."""
     used = master.setdefault("used", set())
-    free = [x for x in master.get("shots") or [] if x not in used and not any(_overlaps(x, u) for u in used)]
-    if not free:
-        return None
-    pick = max(free, key=lambda x: x[-1] - x[-2])
-    used.add(pick)
-    return pick
+    free = [x for x in master.get("shots") or [] if x not in used and not any(_overlaps(x, u) for u in used)
+            and (not need or x[-1] - x[-2] >= need + 2 * MASTER_EDGE)]
+    for pick in sorted(free, key=lambda x: x[-2] - x[-1]):
+        if accept is None or accept(pick):
+            used.add(pick)
+            return pick
+    return None
+
+
+def master_source(master: dict, pick) -> tuple:
+    """(arquivo local, página de origem) da tomada: cada vídeo-mestre mantém a própria procedência."""
+    src = pick[0] if len(pick) == 3 else master.get("path")
+    page = (master.get("sources") or {}).get(str(src))
+    if not page and master.get("vid") and master.get("vid") != "base" and len(master.get("links") or []) <= 1:
+        page = f"https://www.youtube.com/watch?v={master['vid']}"
+    return src, page
+
+
+def _clip_secs(path: Path) -> float:
+    try:
+        r = _subprocess(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=15)
+        return float(r.stdout.strip() or 0)
+    except Exception:
+        return 0.0
 
 
 def dna_video_only(sc: dict, prod: dict) -> bool:
@@ -1252,7 +1276,9 @@ def _download_image(c, path, runner, job, idx):
 
 def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool = True):
     """Foto HD com relevância obrigatória: coleta candidatos de buscas ligadas à cena, rejeita comercial/homônimo/contexto
-    errado pelo metadado ANTES de baixar, compara todos (exato > genérico, maior score) e só então baixa o melhor."""
+    errado pelo metadado ANTES de baixar, compara todos (exato > genérico, maior score) e só então baixa o melhor.
+    strict=False é o caminho de garantia: mesmas regras e mesmo histórico de repetição, mas a foto sai só como
+    candidata (visual_verified False) e a cena fica em needs_review — metadado não aprova sozinho."""
     from selection_rules import canonical_source, context_category, scene_context, scene_queries, relevance, aspect_class, landscape_budget
     topic = prod.get("topic") or prod.get("title") or ""
     ctx = scene_context(sc, q)
@@ -1307,10 +1333,10 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
                 tmp.unlink(missing_ok=True)
             continue
         tmp.replace(out)
-        runner.log(job, f"cena {sc['idx'] + 1}: foto aprovada ({cls}) busca '{qq}' [{n_q + 1}ª], relevância {r['reason']}, {len(pool)} candidatos válidos comparados, {time.time() - t0:.1f}s", step="visuals")
+        runner.log(job, f"cena {sc['idx'] + 1}: foto {'aprovada' if strict else 'candidata de garantia, pendente de revisão'} ({cls}) busca '{qq}' [{n_q + 1}ª], relevância {r['reason']}, {len(pool)} candidatos válidos comparados, {time.time() - t0:.1f}s", step="visuals")
         if landscape_backup:
             landscape_backup[0].unlink(missing_ok=True)
-        return _register_img(runner, prod, out, c, q, r)
+        return _register_img(runner, prod, out, c, q, r, candidate=not strict)
     if landscape_backup:
         counter = prod.setdefault("_landscape_used", [0])
         total = len(prod.get("_scenes") or []) or 16
@@ -1322,18 +1348,21 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
         path.replace(out)
         if allowed and not hook:
             runner.log(job, f"cena {sc['idx'] + 1}: exceção 16:9 usada (sem alternativa vertical para '{qq}'), relevância {r['reason']}", "warn", "visuals")
-            return _register_img(runner, prod, out, c, q, r)
+            return _register_img(runner, prod, out, c, q, r, candidate=not strict)
         # Acima do limite de horizontais (ou no gancho): vira vertical com fundo desfocado — foto boa nunca é apagada.
         if _verticalize(out, w, h):
             runner.log(job, f"cena {sc['idx'] + 1}: foto 16:9 adaptada para vertical (fundo desfocado), relevância {r['reason']}", "info", "visuals")
-            return _register_img(runner, prod, out, c, q, {**r, "adapted": "blur_vertical"})
+            return _register_img(runner, prod, out, c, q, {**r, "adapted": "blur_vertical"}, candidate=not strict)
         out.unlink(missing_ok=True)
     runner.log(job, f"cena {sc['idx'] + 1}: nenhuma foto relevante ({cat or 'sem categoria'}) após {len(queries)} buscas ligadas à cena; sem aprovação por falta de opção", "warn", "visuals")
     return None
 
 
-def _register_img(runner, prod, out, c, q, rel=None):
+def _register_img(runner, prod, out, c, q, rel=None, candidate=False):
     meta = {"selection": {k: rel[k] for k in ("reason", "score", "match", "download_source", "download_url", "dimensions", "adapted") if k in rel}} if rel else {}
+    if candidate:
+        # Garantia: elegível só por metadado — o checkpoint publica a cena como needs_review.
+        meta["selection"] = {**(meta.get("selection") or {}), "visual_verified": False, "review_status": "pending", "guarantee": True}
     aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "source_url": c["page"],
                           "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c.get("text") or "web")[:200], "local_path": str(out), "description": q, "meta": meta})["id"]
     return {"id": aid, "key": c["id"]}
@@ -1561,7 +1590,7 @@ def _master_pack(runner, job, topic: str, work: Path, links: list | None = None,
             break
     if packs:
         return {"path": packs[0][0], "shots": packs, "used": set(), "vid": got and next(iter(got)) or "", "title": "vídeos-mestres", "channel": "YouTube",
-                "links": pages, "auto": True, "subs": subs}
+                "links": pages, "auto": True, "subs": subs, "sources": {str(work / f"master_{i}.mp4"): pg for i, pg in enumerate(pages)}}
     return None
 
 
@@ -1861,29 +1890,46 @@ def pick_visuals(runner, job, ctx) -> None:
             if chosen:
                 break
         if not chosen and master:
-            # garantia de mídia: tomada livre do mestre (sem nova validação) em vez de fundo neutro
-            import subprocess as _sp
+            # garantia de mídia: tomada livre do mestre, só como candidata (revisão visual obrigatória).
+            # O corte fica dentro da própria tomada e o trecho entra no registro de intervalos da produção.
+            need = _scene_secs(sc)
+            span = {}
+
+            def _reserve(p):
+                src, page = master_source(master, p)
+                start = round(p[-2] + MASTER_EDGE, 2)
+                if not yt_used.reserve(page or str(src), start, start + need):
+                    return False
+                span.update(src=src, page=page, start=start)
+                return True
+
             with _SELECTION_LOCK:
-                pick = free_master_shot(master)
+                pick = free_master_shot(master, need, _reserve)
             if pick is None:
-                runner.log(job, f"cena {sc['idx'] + 1}: tomadas do vídeo-mestre esgotadas (sem reutilização automática)", "warn", "visuals")
+                runner.log(job, f"cena {sc['idx'] + 1}: tomadas do vídeo-mestre esgotadas (nenhuma livre cobre {need:.1f}s sem invadir outra cena; sem reutilização automática)", "warn", "visuals")
                 raise NoMedia(f"cena {sc['idx'] + 1}: master_exhausted — sem tomadas livres no vídeo-mestre; revise a cena")
-            a = pick[-2]
-            msrc = pick[0] if len(pick) == 3 else master["path"]
+            a, msrc, page = span["start"], span["src"], span["page"]
             vout = work / f"vid_{sc['idx']:03d}.mp4"
-            _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a + 0.1:.2f}", "-i", str(msrc),
-                     "-t", f"{_scene_secs(sc):.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
-            if _video_ok(vout):
-                runner.log(job, f"cena {sc['idx'] + 1}: tomada do mestre candidata — revisão visual obrigatória", "warn", "visuals")
+            _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a:.2f}", "-i", str(msrc),
+                     "-t", f"{need:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
+            real = _clip_secs(vout) if vout.exists() else 0.0
+            if _video_ok(vout) and 0 < real <= need + MASTER_FRAME and a + real <= pick[-1]:
+                runner.log(job, f"cena {sc['idx'] + 1}: tomada do mestre candidata {a:.2f}–{a + real:.2f}s (tomada {pick[-2]:.2f}–{pick[-1]:.2f}s) — revisão visual obrigatória", "warn", "visuals")
                 aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube",
-                                      "source_url": f"https://www.youtube.com/watch?v={master['vid']}&t={int(a)}",
+                                      "source_url": (f"{page}&t={int(a)}" if page else f"https://www.youtube.com/watch?v={master['vid']}&t={int(a)}"),
                                       "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
-                                      "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(vout), "description": q0})["id"]
+                                      "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(vout), "description": q0,
+                                      "meta": {"selection": {"reason": "master_guarantee_candidate", "interval": [a, round(a + real, 2)],
+                                                             "shot": [pick[-2], pick[-1]], "source_key": UsedIntervals.key(page or str(msrc))}}})["id"]
                 chosen = {"id": aid, "key": f"master:{master['vid']}:{a:.1f}"}
+            else:
+                yt_used.release(page or str(msrc), a, a + need)
+                vout.unlink(missing_ok=True)
+                runner.log(job, f"cena {sc['idx'] + 1}: tomada do mestre descartada (arquivo inválido ou fora da janela: {real:.2f}s)", "warn", "visuals")
         if not chosen and not dna_video_only(sc, prod):
-            # Garantia final (zero tela preta): primeira foto HD do protagonista, sem validação de IA.
+            # Garantia final: nova tentativa de foto com o MESMO histórico de repetição; sai só como candidata (needs_review).
             try:
-                chosen = pick_web_image(runner, job, q0, work, sc, prod, _Recent(), window, strict=False)
+                chosen = pick_web_image(runner, job, q0, work, sc, prod, recent, window, strict=False)
             except Exception as e:
                 runner.log(job, f"foto de garantia: {e}", "warn", "visuals")
         # Nunca empresta a foto de outra cena: sem mídia própria, a cena falha de forma explícita e vai para revisão.

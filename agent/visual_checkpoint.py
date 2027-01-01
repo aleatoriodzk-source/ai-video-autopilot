@@ -133,7 +133,9 @@ class SceneCheckpoint:
             # Record hash before promotion; recovery accepts either side of the atomic move.
             path.replace(canonical)
         selection = ((self.record.get("asset") or {}).get("meta") or {}).get("selection") or {}
-        status = "needs_review" if canonical.suffix == ".mp4" and selection.get("visual_verified") is not True else "visual_ok"
+        # Vídeo exige verificação visual; foto só vai para revisão quando foi marcada como candidata (garantia).
+        verified = selection.get("visual_verified")
+        status = "needs_review" if (verified is not True if canonical.suffix == ".mp4" else verified is False) else "visual_ok"
         other = self.work / (f"img_{self.scene['idx']:03d}.jpg" if canonical.suffix == ".mp4"
                              else f"vid_{self.scene['idx']:03d}.mp4")
         other.unlink(missing_ok=True)
