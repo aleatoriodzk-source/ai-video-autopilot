@@ -109,6 +109,7 @@ class _Recent(list):
     da cena e solta as outras reservas dela; abandon() solta tudo quando a cena falha."""
     def __init__(self, *args):
         super().__init__(*args)
+        self.restored = set()  # escolhas recuperadas: nunca são reservas interrompidas
         self.pending, self.kept = {}, {}  # mídia -> cena que reservou; cena -> mídia confirmada
 
     def __getitem__(self, key):
@@ -121,10 +122,15 @@ class _Recent(list):
 
     def claim(self, key, owner, window):
         with _SELECTION_LOCK:
-            if key in self[-window:] or self.pending.get(key, owner) != owner:
+            if key in self.restored or key in self[-window:] or self.pending.get(key, owner) != owner:
                 return False
             self.pending[key] = owner
             return True
+
+    def restore(self, key):
+        if key:
+            with _SELECTION_LOCK:
+                self.restored.add(key)
 
     def unclaim(self, key, owner):
         with _SELECTION_LOCK:
@@ -150,6 +156,34 @@ class _Recent(list):
                     if super().__getitem__(i) == key:
                         del self[i]
                         break
+
+
+def _web_photo_key(candidate):
+    """Identidade da URL da foto, nunca título, página ou ID da mídia registrada."""
+    from selection_rules import canonical_source
+    return "photo:" + canonical_source(candidate["url"])
+
+
+def _restored_photo_key(asset):
+    if asset.get("kind") != "image" or asset.get("source") != "web":
+        return None
+    selection = (asset.get("meta") or {}).get("selection") or {}
+    key = selection.get("photo_key")
+    if isinstance(key, str) and key.startswith("photo:") and len(key) > 6:
+        return key
+    # Legado: somente URL direta conhecida. Página, descrição e asset_id não identificam fotos.
+    url = selection.get("photo_url")
+    if not url and selection.get("download_source") == "original":
+        url = selection.get("download_url")
+    if isinstance(url, str) and urlparse(url).scheme in ("http", "https"):
+        return _web_photo_key({"url": url})
+    return None
+
+
+def _restore_photo_history(recent, checkpoint, assets):
+    asset = checkpoint.record.get("asset") or next(
+        (a for a in assets if a.get("id") == checkpoint.record.get("asset_id")), {})
+    recent.restore(_restored_photo_key(asset))
 
 
 def _photo_claim(recent, key, owner, window):
@@ -1349,8 +1383,8 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
             runner.log(job, f"cena {sc['idx'] + 1}: busca '{qq}' indisponível — {str(e)[:120]}", "warn", "visuals")
             continue
         for c in cands:
-            canon = canonical_source(c.get("url") or c["id"])
-            if c["id"] in seen_ids or canon in seen_ids or c["id"] in recent[-window * 3:]:
+            canon = _web_photo_key(c)
+            if c["id"] in seen_ids or canon in seen_ids or canon in recent[-window * 3:]:
                 continue  # mesma imagem vinda de outra busca/endereço: não é avaliada nem baixada de novo
             seen_ids.update((c["id"], canon))
             r = relevance(c, ctx, cat)
@@ -1369,13 +1403,13 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
         if tried >= 6:
             break
         # Reserva antes de baixar: outro worker que chegue à mesma foto é recusado aqui, sem download duplicado.
-        if not _photo_claim(recent, c["id"], sc["idx"], window * 3):
+        if not _photo_claim(recent, _web_photo_key(c), sc["idx"], window * 3):
             continue
         tried += 1
         tmp = work / f"img_{sc['idx']:03d}_cand.jpg"
         downloaded = _download_image(c, tmp, runner, job, sc["idx"])
         if not downloaded:
-            _photo_unclaim(recent, c["id"], sc["idx"])
+            _photo_unclaim(recent, _web_photo_key(c), sc["idx"])
             continue
         r = {**r, **downloaded}
         cls = aspect_class(*_img_dims(tmp))
@@ -1385,7 +1419,7 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
                 landscape_backup = (tmp.replace(work / f"img_{sc['idx']:03d}_land.jpg"), c, qq, r)
             else:
                 tmp.unlink(missing_ok=True)
-                _photo_unclaim(recent, c["id"], sc["idx"])
+                _photo_unclaim(recent, _web_photo_key(c), sc["idx"])
             continue
         tmp.replace(out)
         runner.log(job, f"cena {sc['idx'] + 1}: foto {'aprovada' if strict else 'candidata de garantia, pendente de revisão'} ({cls}) busca '{qq}' [{n_q + 1}ª], relevância {r['reason']}, {len(pool)} candidatos válidos comparados, {time.time() - t0:.1f}s", step="visuals")
@@ -1415,12 +1449,13 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
 
 def _register_img(runner, prod, out, c, q, rel=None, candidate=False):
     meta = {"selection": {k: rel[k] for k in ("reason", "score", "match", "download_source", "download_url", "dimensions", "adapted") if k in rel}} if rel else {}
+    meta["selection"] = {**(meta.get("selection") or {}), "photo_key": _web_photo_key(c), "photo_url": c["url"]}
     if candidate:
         # Garantia: elegível só por metadado — o checkpoint publica a cena como needs_review.
         meta["selection"] = {**(meta.get("selection") or {}), "visual_verified": False, "review_status": "pending", "guarantee": True}
     aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "image", "source": "web", "source_url": c["page"],
                           "license": "Imagem da web — direitos do autor original; verifique antes de monetizar", "attribution": (c.get("text") or "web")[:200], "local_path": str(out), "description": q, "meta": meta})["id"]
-    return {"id": aid, "key": c["id"]}
+    return {"id": aid, "key": _web_photo_key(c)}
 
 
 _HOOK = r"\b(revela|revelou|segredo|segredos|que ninguém notou|ninguém|nunca|jamais|mexa|com|você|voce|não|nao|sabia|verdade|incrível|incrivel|chocante|mais forte|top \d+|\d+|o|a|os|as|de|do|da|dos|das|que|por|isso|quem|como|porque|why|the|of|secret|nobody|noticed)\b"
@@ -1803,10 +1838,12 @@ def pick_visuals(runner, job, ctx) -> None:
             runner.log(job, f"cena {sc['idx'] + 1}: checkpoint descartado ({cp.discarded}) — a cena será selecionada de novo", "warn", "visuals")
         recovered = cp.recover(ctx["assets"])
         if recovered:
+            _restore_photo_history(recent, cp, ctx["assets"])
             try:
                 cp.finish(runner, job, recovered)
                 completed[0] += 1
-                recent.append(cp.record.get("asset_id"))
+                if recovered.suffix == ".mp4":
+                    recent.append(cp.record.get("asset_id"))
                 if recovered.suffix == ".mp4":
                     kept = cp.record.get("asset") or next((a for a in ctx["assets"] if a["id"] == cp.record.get("asset_id")), None) or {}
                     yt_used.seed(kept.get("source_url"), _scene_secs(sc))
@@ -2033,6 +2070,7 @@ def pick_visuals(runner, job, ctx) -> None:
         cp = checkpoints[sc["id"]]
         recovered = cp.recover(ctx["assets"])
         if recovered:
+            _restore_photo_history(recent, cp, ctx["assets"])
             finals[sc["idx"]] = cp.finish(runner, job, recovered)
             return
         # Only unfinished staging is disposable; published scene files are never deleted here.

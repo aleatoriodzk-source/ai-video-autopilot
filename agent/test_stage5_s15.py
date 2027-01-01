@@ -68,7 +68,7 @@ def test_two_workers_never_download_the_same_photo(tmp_path, monkeypatch, local_
     assert downloads == ["unica"]
     assert [g is None for g in got].count(True) == 1 and len(run.api.assets) == 1
     winner = 0 if got[0] else 1
-    assert recent.pending == {"unica": winner}          # reservada até a cena confirmar ou falhar
+    assert recent.pending == {visuals._web_photo_key({"url": url + "unica.jpg"}): winner}          # reservada até a cena confirmar ou falhar
 
 
 def test_failed_download_returns_the_photo(tmp_path, monkeypatch):
