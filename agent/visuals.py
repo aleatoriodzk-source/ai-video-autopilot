@@ -1754,6 +1754,8 @@ def _master_clip(runner, job, m: dict, sc: dict, vout: Path, prod: dict, used=No
         selection = {"visual_verified": False, "review_status": "pending", "reason": "master_clip_not_visual_approval",
                      "interval": [start, round(start + (real or need), 2)], "shot": [shot[-2], shot[-1]],
                      "source_key": UsedIntervals.key(keyof(shot))}
+        # S2-B: origem e intervalo absoluto do corte, para a verificação temporal enxergar o contexto externo (só lido com a flag).
+        _TEMPORAL_SOURCES[Path(vout).name] = (str(src), list(selection["interval"]))
         if m.get("user") or m.get("auto"):
             i = int(Path(src).stem.split("_")[-1])
             return {"id": f"base{i}:{start:.1f}", "page": m["links"][i], "selection": selection}
@@ -1784,6 +1786,19 @@ def _live_thumb(runner, src, asset_id, prod_id, idx):
         jpg.unlink(missing_ok=True)
     except Exception:
         pass
+
+
+_TEMPORAL_SOURCES: dict = {}   # nome do arquivo da cena -> (vídeo de origem, [início, fim] absolutos)
+_SOURCE_DIGESTS: dict = {}
+
+
+def _source_digest(path: Path) -> str:
+    from visual_checkpoint import digest
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _SOURCE_DIGESTS:
+        _SOURCE_DIGESTS[key] = digest(path)
+    return _SOURCE_DIGESTS[key]
 
 
 def temporal_verify_enabled(runner) -> bool:
@@ -1821,10 +1836,23 @@ def _temporal_verifier(runner, job, sc, prod, image_only, client):
     from visual_checkpoint import digest
 
     def verifier(path, selection):
-        dur = media.duration(path)
+        import hashlib
+        path = Path(path)
+        src, iv = _TEMPORAL_SOURCES.get(path.name) or (None, None)
+        sel = selection.get("interval")
+        if src and sel and [float(x) for x in sel] == [float(x) for x in iv] and Path(src).is_file():
+            # Corte de um vídeo de origem local: verifica na origem, com timestamps absolutos e quadros de fora da
+            # janela (contexto e sonda de borda). Quadro OUTSIDE continua sem poder comprovar a ação.
+            target, window, scope = Path(src), (float(iv[0]), float(iv[1])), "source"
+            dur = media.duration(target)
+            sha = hashlib.sha256(f"{_source_digest(target)}:{window[0]:.3f}:{window[1]:.3f}".encode()).hexdigest()
+        else:
+            # Sem origem local (trecho baixado já cortado): só o clipe, sem contexto externo e sem sonda de borda.
+            dur = media.duration(path)
+            target, window, scope, sha = path, (0.0, dur), "clip", digest(path)
         res = client.verify_candidate(
-            job_id=job["id"], production_id=prod["id"], scene_idx=sc["idx"], media_path=path, media_sha256=digest(path),
-            window=(0.0, dur), duration_s=dur,
+            job_id=job["id"], production_id=prod["id"], scene_idx=sc["idx"], media_path=target, media_sha256=sha,
+            window=window, duration_s=dur,
             request={"subject": prod.get("topic") or "", "action": sc.get("visual_query") or sc.get("narration") or "",
                      "context": sc.get("narration") or ""},
             dna={"media_rule": (sc.get("_dna") or {}).get("media_rule") or (prod.get("settings") or {}).get("media_rule")})
@@ -1832,7 +1860,7 @@ def _temporal_verifier(runner, job, sc, prod, image_only, client):
         runner.log(job, f"cena {sc['idx'] + 1}: verificação temporal {res['decision']} ({res['http_calls']} chamada(s))",
                    "info" if approved else "warn", "visuals")
         return {**selection, "visual_verified": approved, "review_status": "approved" if approved else "pending",
-                "temporal": verify_client.summary(res)}
+                "temporal": {**verify_client.summary(res), "scope": scope}}
     return verifier
 
 
