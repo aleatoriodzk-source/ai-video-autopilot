@@ -18,6 +18,7 @@ def digest(path):
 class SceneCheckpoint:
     def __init__(self, ctx, scene, valid):
         self.scene, self.valid = scene, valid
+        self.verifier = None  # S2-B: só existe quando a flag temporal_verify está ligada e a cena não é manual
         self.work = ctx["work"]
         key = hashlib.sha256(str(scene["id"]).encode()).hexdigest()[:24]
         self.path = self.work / ".visual_checkpoints" / f"{key}.json"
@@ -165,6 +166,14 @@ class SelectionApi:
             meta["selection"] = {**(meta.get("selection") or {}), "visual_verified": False, "review_status": "pending"}
             asset["meta"] = meta
         path = Path(asset["local_path"])
+        verifier = getattr(self.checkpoint, "verifier", None)
+        if verifier is not None and asset.get("kind") == "video":
+            # O verificador só devolve visual_verified True com APPROVED do núcleo temporal; qualquer falha mantém revisão.
+            try:
+                asset["meta"]["selection"] = verifier(path, dict(asset["meta"]["selection"]))
+            except Exception as e:  # noqa: BLE001
+                asset["meta"]["selection"] = {**asset["meta"]["selection"], "visual_verified": False, "review_status": "pending",
+                                              "temporal": {"decision": "NEEDS_REVIEW", "error": {"code": "verifier_failure", "class": type(e).__name__}}}
         # Published metadata always points to the eventual canonical scene file.
         asset["local_path"] = str(self.checkpoint.work / path.name)
         self.checkpoint.capture(path, asset=asset)

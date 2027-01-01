@@ -1786,6 +1786,56 @@ def _live_thumb(runner, src, asset_id, prod_id, idx):
         pass
 
 
+def temporal_verify_enabled(runner) -> bool:
+    """S2-B: desligada por padrão; só o valor booleano True no config do agente liga."""
+    return (getattr(runner, "cfg", None) or {}).get("temporal_verify") is True
+
+
+def _temporal_client(runner, work):
+    if not temporal_verify_enabled(runner):
+        return None
+    import verify_client  # importado só com a flag ligada: o caminho padrão não muda
+    return verify_client.VerifyClient(runner.api.url, getattr(runner.api, "_headers", {}), Path(work) / ".temporal_verify",
+                                      slots=_FFMPEG_SLOTS)
+
+
+def temporal_protected(sc: dict, prod: dict) -> str | None:
+    """Escolha humana (mídia manual, opção travada, manual_lock, user_set) nunca passa pela verificação automática."""
+    ps = prod.get("settings") or {}
+    if (ps.get("scene_media") or {}).get(str(sc.get("idx"))):
+        return "scene_media"
+    if sc.get("_plan_choice"):
+        return "plan_choice"
+    plan = prod.get("production_plan")
+    rows = [sc] + [r for r in ((plan.get("scenes") if isinstance(plan, dict) else None) or [])
+                   if isinstance(r, dict) and r.get("idx") == sc.get("idx")]
+    return "manual_lock" if any(r.get("manual_lock") or r.get("user_set") for r in rows) else None
+
+
+def _temporal_verifier(runner, job, sc, prod, image_only, client):
+    """Verificador do vídeo escolhido para a cena, ou None (flag desligada, canal só de imagens, cena protegida).
+    Só muda o estado de revisão do vídeo já selecionado: nunca troca a mídia nem libera foto em video_only."""
+    if client is None or image_only or temporal_protected(sc, prod):
+        return None
+    import verify_client
+    from visual_checkpoint import digest
+
+    def verifier(path, selection):
+        dur = media.duration(path)
+        res = client.verify_candidate(
+            job_id=job["id"], production_id=prod["id"], scene_idx=sc["idx"], media_path=path, media_sha256=digest(path),
+            window=(0.0, dur), duration_s=dur,
+            request={"subject": prod.get("topic") or "", "action": sc.get("visual_query") or sc.get("narration") or "",
+                     "context": sc.get("narration") or ""},
+            dna={"media_rule": (sc.get("_dna") or {}).get("media_rule") or (prod.get("settings") or {}).get("media_rule")})
+        approved = res["decision"] == "APPROVED"
+        runner.log(job, f"cena {sc['idx'] + 1}: verificação temporal {res['decision']} ({res['http_calls']} chamada(s))",
+                   "info" if approved else "warn", "visuals")
+        return {**selection, "visual_verified": approved, "review_status": "approved" if approved else "pending",
+                "temporal": verify_client.summary(res)}
+    return verifier
+
+
 def pick_visuals(runner, job, ctx) -> None:
 
     s, work, prod = ctx["settings"], ctx["work"], ctx["prod"]
@@ -2079,6 +2129,7 @@ def pick_visuals(runner, job, ctx) -> None:
         for key in ("file", "sha256", "asset", "asset_id"):
             cp.record.pop(key, None)
         cp.begin()
+        cp.verifier = _temporal_verifier(runner, job, sc, prod, image_only, tverify)
         chosen = process_scene(sc["idx"] + 1, sc, cp.stage, SelectionRunner(runner, cp))
         path = cp.stage / cp.record["file"] if cp.record.get("file") else cp.stage / f"vid_{sc['idx']:03d}.mp4"
         if not cp.record.get("file") and (not path.exists() or not valid(path)):
@@ -2092,6 +2143,7 @@ def pick_visuals(runner, job, ctx) -> None:
                                                  chosen.get("query") or _anchor(sc), chosen.get("source") or "agente", chosen.get("url"))
         _live_thumb(runner, work / f"img_{sc['idx']:03d}.jpg", chosen["id"], prod["id"], sc["idx"])
 
+    tverify = _temporal_client(runner, work)  # None com a flag desligada (padrão)
     failures = []
     CANCEL.clear()
     runner.update(job, wait_reason=f"Mídia: {reused}/{total} concluídas; {reused} reaproveitadas; até {workers} workers reais")

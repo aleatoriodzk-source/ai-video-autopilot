@@ -157,6 +157,23 @@ export const Route = createFileRoute("/api/public/agent")({
               await db.from("usage_records").insert({ user_id: userId, job_id: job.id, production_id: job.production_id, provider: `Lovable AI (${s.ai.image_model})`, operation: "imagem IA", units: 1, unit_name: "imagem", cost_usd: s.prices.ai_image_each ?? null });
               return json({ b64 });
             }
+            case "verify_scene_media": {
+              // S2-B: bloqueada por padrão (piloto ou não). Só passa a produção listada em VERIFY_MEDIA_ALLOWED_PRODUCTIONS,
+              // conferida contra o job guardado — nada que o agente envie ou grave no job libera a chamada.
+              const job = await ownJob(body.job_id);
+              const vm = await import("@/server/verify-media.server");
+              const result = await vm.verifySceneMedia({
+                ledger: vm.usageLedger(db),
+                fetch: (input, init) => fetch(input, init),
+                apiKey: async () => (await tasks.loadKeys(userId)).gemini ?? process.env["GEMINI_API_KEY"],
+                allowList: process.env[vm.VERIFY_ALLOW_ENV],
+                productionOwner: async (id) => {
+                  const { data } = await db.from("productions").select("user_id").eq("id", id).maybeSingle();
+                  return data?.user_id ?? null;
+                },
+              }, { userId, job: { id: job.id, user_id: job.user_id, production_id: job.production_id } }, body);
+              return json(result, vm.verifyHttpStatus(result));
+            }
             case "check_image": {
               const job = await ownJob(body.job_id);
               const { image, description, topic, characters } = z.object({ image: z.string().startsWith("data:image/").max(400_000), description: z.string().max(1000), topic: z.string().max(500), characters: z.string().max(300).optional() }).parse(body);
