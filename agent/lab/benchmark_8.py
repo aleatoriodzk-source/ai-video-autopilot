@@ -18,12 +18,12 @@ from __future__ import annotations
 import argparse, base64, json, os, sys, time, urllib.error, urllib.request
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import scene_director_lab as lab
+import temporal_verifier as tv  # núcleo temporal offline (S2-A): mesmo planejamento e mesmo validador
 
-DECISIONS = ("APPROVED", "REJECTED", "NEEDS_MORE_ANALYSIS", "NEEDS_REVIEW")
-ABSTAIN = {"NEEDS_MORE_ANALYSIS", "NEEDS_REVIEW"}
-MATCH_FIELDS = ("subject_match", "action_match", "context_match", "temporal_match", "dna_match")
-MAX_REAL_CALLS, TIMEOUT_S, TS_TOL = 5, 30, 0.5
+DECISIONS, ABSTAIN, MATCH_FIELDS, TS_TOL = tv.DECISIONS, tv.ABSTAIN, tv.MATCH_FIELDS, tv.TS_TOL
+MAX_REAL_CALLS, TIMEOUT_S = 5, 30
 INDEPENDENCE_NOTE = ("Os 5 cenários executáveis usam apenas 2 vídeos NASA (b1 = alface; b2, b5, b7 e b8 = trechos do mesmo vídeo "
                      "das raquetes). São 5 avaliações, não 5 mídias independentes.")
 
@@ -106,6 +106,7 @@ Rules:
 - NEEDS_MORE_ANALYSIS: evidence is partial and denser or different frames could settle it (say which interval).
 - NEEDS_REVIEW: the frames are genuinely ambiguous and a human must decide.
 - Never force APPROVED or REJECTED when the evidence is insufficient. Confidence must reflect how much of the video you actually saw.
+- If only PART of the required action is visible in a frame inside the window (for example one of two required objects), list it in action_partial_timestamps_s, never in action_visible_timestamps_s.
 - `uncertainty` must state what you could NOT verify (gaps between frames, hidden details). It must not be empty.
 Answer with ONE JSON object and nothing else."""
 
@@ -116,6 +117,7 @@ SCHEMA = """Return exactly these keys:
  "temporal_match": true | false | null, "dna_match": true | false | null,
  "action_visible_timestamps_s": [numbers, only frames INSIDE the requested window where the complete action is visible],
  "action_elsewhere_timestamps_s": [numbers, frames OUTSIDE the requested window where the complete action is visible],
+ "action_partial_timestamps_s": [numbers, frames INSIDE the requested window where only part of the required action is visible],
  "best_window_s": [start, end] | null,
  "visual_evidence": [{"timestamp_s": number, "observed": "what is visible"}],
  "reason": "string", "uncertainty": "string"}"""
@@ -127,21 +129,10 @@ def plan_times(sc, duration_s):
     """Amostragem em duas camadas, sempre em timestamps absolutos: direcionada (dentro da janela pedida) e
     distribuída (trechos externos quando há janela, vídeo inteiro caso contrário).
     Devolve [(t, inside_window)] em ordem, sem repetição."""
-    smp, w = sc.get("sampling") or {}, sc.get("window")
-    a, b = (float(w[0]), min(float(w[1]), duration_s)) if w else (0.0, duration_s)
-    inside = lab.spread(a, b, smp.get("window", 8)) if w and smp.get("window") else []
-    # O catálogo deste benchmark pede até 12 quadros de panorama; lab.spread limita a 8.
-    count = int(smp.get("overview") or 0)
-    over = [round(duration_s * (i + 0.5) / count, 2) for i in range(count)]
-    if w and over:
-        spans = [(lo, hi) for lo, hi in ((0.0, a), (b, duration_s)) if hi > lo]
-        count = len(over)
-        over = []
-        for idx, (lo, hi) in enumerate(spans):
-            n = count // len(spans) + (idx < count % len(spans))
-            over.extend(round(lo + (hi - lo) * (i + 0.5) / n, 2) for i in range(n))
-    times = sorted(set(inside) | set(over))
-    return [(t, (a <= t <= b) if w else True) for t in times]
+    smp = sc.get("sampling") or {}
+    plan = tv.plan_samples(sc.get("window"), duration_s, smp.get("window"), smp.get("overview"), cap=lab.MAX_FRAMES,
+                           probe_edges=smp.get("border") or ())
+    return [(s["t"], s["zone"] == tv.INSIDE) for s in plan]
 
 def build_parts(sc, frames, inside, duration_s):
     w = sc.get("window")
@@ -182,28 +173,11 @@ class GeminiOnce:
         self.calls.append({k: v for k, v in rec.items() if k != "text"})
         return rec
 
-def _near(t, pool):
-    try: return any(abs(float(t) - x) <= TS_TOL for x in pool)
-    except (TypeError, ValueError): return False
-
-def guard(parsed, sent, inside):
-    """Validação determinística da resposta. Devolve (decisão_final, notas). O modelo nunca aprova sozinho."""
-    notes = []
-    if not isinstance(parsed, dict) or parsed.get("decision") not in DECISIONS:
-        return "NEEDS_REVIEW", ["contract_violation: decision fora das 4 permitidas"]
-    final = parsed["decision"]
-    cited = [e.get("timestamp_s") for e in parsed.get("visual_evidence") or [] if isinstance(e, dict)] + list(parsed.get("action_visible_timestamps_s") or [])
-    unknown = sorted({str(t) for t in cited if not _near(t, sent)})
-    if unknown: notes.append("timestamps_not_among_frames_sent: " + ", ".join(unknown))
-    if not str(parsed.get("uncertainty") or "").strip(): notes.append("empty_uncertainty")
-    if final == "APPROVED":
-        win = [t for t in sent if inside.get(t)]
-        ok = {x for t in parsed.get("action_visible_timestamps_s") or [] for x in win if _near(t, [x])}
-        bad = [f for f in MATCH_FIELDS if parsed.get(f) is not True]
-        if bad: final = "NEEDS_REVIEW"; notes.append("approved_with_unconfirmed_fields: " + ", ".join(bad))
-        if len(ok) < 2: final = "NEEDS_REVIEW"; notes.append("approved_without_evidence: menos de 2 quadros enviados da janela citados com a ação")
-        if unknown: final = "NEEDS_REVIEW"
-    return final, notes
+def guard(parsed, sent, inside, window=None, duration_s=None):
+    """Validação determinística da resposta: delega ao núcleo temporal compartilhado (temporal_verifier.verify).
+    Devolve (decisão_final, notas). O modelo nunca aprova sozinho."""
+    v = tv.verify(parsed, tv.label(sent, inside), window, duration_s)
+    return v["decision"], v["notes"]
 
 def judge(final, expected):
     if final in expected: return "match_justified_abstention" if final in ABSTAIN else "match"
@@ -250,7 +224,9 @@ def run_scenario(sc, client, mdir, work, catalog=None):
     try: parsed = json.loads(text or "")
     except Exception as e:
         row.update(status="error", error=f"invalid_json: {e}"[:160], raw_text=(text or "")[:2000]); return row
-    final, notes = guard(parsed, rep["extracted"], inside)
+    verdict = tv.verify(parsed, tv.label(rep["extracted"], inside), sc.get("window"), p["duration_s"])
+    final, notes = verdict["decision"], verdict["notes"]
+    row["temporal"] = {k: verdict[k] for k in ("confidence", "dimensions", "evidence", "coverage", "probe")}
     row.update(response=parsed, model_decision=parsed.get("decision") if isinstance(parsed, dict) else None, final_decision=final,
                guard_notes=notes, judgement=judge(final, sc["expected"]),
                model_judgement=judge(parsed.get("decision"), sc["expected"]) if isinstance(parsed, dict) and parsed.get("decision") in DECISIONS else "contract_violation")

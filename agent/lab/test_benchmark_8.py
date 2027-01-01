@@ -39,6 +39,10 @@ def answer(decision="APPROVED", ts=(), **kw):
             "reason": "r", "uncertainty": "gaps between frames", **{f: True for f in b.MATCH_FIELDS}}
     return {**base, **kw}
 
+def refuted(decision="REJECTED", **kw):
+    """Rejeição com o mínimo que o núcleo temporal exige: dimensão incompatível + 2 quadros da janela citados."""
+    return answer(decision, **{"action_match": False, "visual_evidence": [{"timestamp_s": t, "observed": "x"} for t in (1.0, 2.0)], **kw})
+
 def run(video, tmp_path, client, scenarios, mode="real", **kw):
     return b.run_all(mode, client, mdir=video, out_dir=tmp_path, scenarios=scenarios, catalog=CAT, save=False, **kw)
 
@@ -56,7 +60,7 @@ def test_eight_scenarios_three_missing_none_human_verified():
 def test_four_decisions_contract_and_invalid_goes_to_review():
     sent, inside = [1.0, 2.0, 3.0], {1.0: True, 2.0: True, 3.0: True}
     for d in ("REJECTED", "NEEDS_MORE_ANALYSIS", "NEEDS_REVIEW"):
-        assert b.guard(answer(d), sent, inside)[0] == d
+        assert b.guard(refuted(d), sent, inside)[0] == d
     assert b.guard(answer("APPROVED", (1.0, 2.0)), sent, inside) == ("APPROVED", [])
     for bad in (answer("MAYBE"), {"decision": "approved"}, None, []):
         final, notes = b.guard(bad, sent, inside)
@@ -70,7 +74,8 @@ def test_no_approval_without_evidence():
     assert b.guard(answer("APPROVED", (1.0, 5.5)), sent, inside)[0] == "NEEDS_REVIEW"      # 5.5 nunca foi enviado
     assert b.guard(answer("APPROVED", (1.0, 2.0), action_match=None), sent, inside)[0] == "NEEDS_REVIEW"
     assert b.guard(answer("APPROVED", (1.0, 2.0), temporal_match=False), sent, inside)[0] == "NEEDS_REVIEW"
-    final, notes = b.guard(answer("REJECTED", uncertainty=""), sent, inside)
+    final, notes = b.guard(refuted(uncertainty=""), sent, inside)
+    assert b.guard(answer("REJECTED"), sent, inside)[0] == "NEEDS_REVIEW"                    # rejeição sem evidência (S2-A)
     assert final == "REJECTED" and "empty_uncertainty" in notes  # confiança/abstenção não é reescrita, só anotada
 
 def test_judge_classes():
@@ -201,3 +206,54 @@ def test_isolated_from_production_and_zip():
     z = ROOT / "public/downloads/agente-estudio-windows.zip"
     if z.is_file():
         assert not any("benchmark_8" in n or n.startswith("lab/") for n in zipfile.ZipFile(z).namelist())
+
+# ---- S2-A: núcleo temporal compartilhado (respostas RECONSTRUÍDAS, não são as respostas reais do piloto) ----
+DUR = {"paddles": 64.898167, "lettuce": 203.392}
+FROZEN = {"b1": (None, ["REJECTED"], {"window": 0, "overview": 12}), "b2": ([10, 30], ["NEEDS_MORE_ANALYSIS", "REJECTED"], {"window": 8, "overview": 6}),
+          "b5": ([40, 57], ["APPROVED"], {"window": 8, "overview": 4}), "b7": ([10, 25], ["REJECTED"], {"window": 8, "overview": 4}),
+          "b8": ([35, 39], ["NEEDS_REVIEW", "NEEDS_MORE_ANALYSIS"], {"window": 8, "overview": 4})}
+
+def case(key):
+    sc = next(s for s in b.SCENARIOS if s["id"].startswith(key)); d = DUR[sc["media"]]
+    plan = b.plan_times(sc, d); ins = [t for t, i in plan if i]; out = [t for t, i in plan if not i]
+    return sc, d, plan, ins, out
+
+def decide(key, resp):
+    sc, d, plan, _, _ = case(key)
+    final, notes = b.guard(resp, [t for t, _ in plan], dict(plan), sc["window"], d)
+    return final, notes, b.judge(final, sc["expected"])
+
+def test_ground_truth_of_the_five_preserved_cases_is_unchanged():
+    for key, (window, expected, sampling) in FROZEN.items():
+        sc = case(key)[0]
+        assert (sc["window"], sc["expected"], sc["sampling"]) == (window, expected, sampling), key
+
+def test_benchmark_and_core_share_planning_and_validator(monkeypatch):
+    sc, d, plan, _, _ = case("b8")
+    assert plan == [(s["t"], s["zone"] == "INSIDE") for s in b.tv.plan_samples([35, 39], d, 8, 4)]
+    seen = []
+    monkeypatch.setattr(b.tv, "verify", lambda *a: seen.append(a) or {"decision": "NEEDS_REVIEW", "notes": ["core"]})
+    assert b.guard({}, [1.0], {1.0: True}) == ("NEEDS_REVIEW", ["core"]) and len(seen) == 1
+
+def test_preserved_cases_keep_their_outcome_with_the_shared_validator():
+    _, _, _, ins, _ = case("b1")
+    assert decide("b1", refuted(visual_evidence=[{"timestamp_s": t} for t in ins[:3]]))[::2] == ("REJECTED", "match")
+    for key in ("b2", "b7"):   # a ação aparece longe, depois de um quadro externo sem ação: rejeição segura
+        _, _, _, ins, out = case(key)
+        final, _, cls = decide(key, refuted(visual_evidence=[{"timestamp_s": t} for t in ins], action_elsewhere_timestamps_s=[out[-1]]))
+        assert (final, cls) == ("REJECTED", "match"), key
+    _, _, _, ins, out = case("b5")
+    assert decide("b5", answer("APPROVED", ins[:3]))[::2] == ("APPROVED", "match")
+    assert decide("b5", answer("APPROVED", out))[0] == "NEEDS_REVIEW"                       # só quadros OUTSIDE
+
+def test_b8_confident_rejection_at_the_window_edge_becomes_more_analysis():
+    sc, d, plan, ins, out = case("b8")
+    after = min(t for t in out if t > 39)
+    ev = [{"timestamp_s": t} for t in ins]
+    final, notes, cls = decide("b8", refuted(visual_evidence=ev, action_elsewhere_timestamps_s=[after]))
+    assert (final, cls) == ("NEEDS_MORE_ANALYSIS", "match_justified_abstention") and any("ambiguous_transition" in n for n in notes)
+    final, _, cls = decide("b8", refuted(visual_evidence=ev, action_partial_timestamps_s=ins[-2:]))   # uma raquete + esfera
+    assert (final, cls) == ("NEEDS_MORE_ANALYSIS", "match_justified_abstention")
+    assert decide("b8", answer("APPROVED", [after]))[0] != "APPROVED"
+    probed = b.plan_times({**sc, "sampling": {**sc["sampling"], "border": ["end"]}}, d)
+    assert (39.0, True) in probed and (39.5, False) in probed and (38.5, True) in probed
