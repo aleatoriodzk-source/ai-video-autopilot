@@ -104,13 +104,62 @@ def _intervals(used):
 
 
 class _Recent(list):
-    """Snapshot reads and appends, never a live view during worker publication."""
+    """Histórico de mídias usadas + reservas por cena. Leitura e escrita sempre sob _SELECTION_LOCK.
+    claim() reserva a mídia ANTES do download (dois workers nunca ficam com a mesma); confirm() grava a escolha
+    da cena e solta as outras reservas dela; abandon() solta tudo quando a cena falha."""
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.pending, self.kept = {}, {}  # mídia -> cena que reservou; cena -> mídia confirmada
+
     def __getitem__(self, key):
         with _SELECTION_LOCK:
             return super().__getitem__(key)
+
     def append(self, value):
         with _SELECTION_LOCK:
             super().append(value)
+
+    def claim(self, key, owner, window):
+        with _SELECTION_LOCK:
+            if key in self[-window:] or self.pending.get(key, owner) != owner:
+                return False
+            self.pending[key] = owner
+            return True
+
+    def unclaim(self, key, owner):
+        with _SELECTION_LOCK:
+            if self.pending.get(key) == owner:
+                del self.pending[key]
+
+    def _drop(self, owner):
+        for k in [k for k, o in self.pending.items() if o == owner]:
+            del self.pending[k]
+
+    def confirm(self, owner, key):
+        with _SELECTION_LOCK:
+            self._drop(owner)
+            super().append(key)
+            self.kept[owner] = key
+
+    def abandon(self, owner):
+        with _SELECTION_LOCK:
+            self._drop(owner)
+            key = self.kept.pop(owner, None)
+            if key is not None:
+                for i in range(len(self) - 1, -1, -1):
+                    if super().__getitem__(i) == key:
+                        del self[i]
+                        break
+
+
+def _photo_claim(recent, key, owner, window):
+    """Reserva atômica; lista comum (sem reservas) mantém só a checagem de repetição."""
+    return recent.claim(key, owner, window) if hasattr(recent, "claim") else key not in recent[-window:]
+
+
+def _photo_unclaim(recent, key, owner):
+    if hasattr(recent, "unclaim"):
+        recent.unclaim(key, owner)
 
 def _query_lock(key):
     with _CACHE_LOCK:
@@ -487,11 +536,12 @@ def _open_pick(runner, job, q, work, sc, prod, recent, window, order):
             continue
         try:
             for c in OPEN_SOURCES[name](q):
-                if c["id"] in recent[-window * 3:] or not relevant(q, c["text"]):
+                if not relevant(q, c["text"]) or not _photo_claim(recent, c["id"], sc["idx"], window * 3):
                     continue
                 try:
                     _download(c["url"], out)
                 except Exception:
+                    _photo_unclaim(recent, c["id"], sc["idx"])
                     continue
                 if not vision_ok(runner, job, out, sc, prod):
                     recent.append(c["id"])
@@ -1318,10 +1368,14 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
     for _, _, n_q, c, r, qq in pool:
         if tried >= 6:
             break
+        # Reserva antes de baixar: outro worker que chegue à mesma foto é recusado aqui, sem download duplicado.
+        if not _photo_claim(recent, c["id"], sc["idx"], window * 3):
+            continue
         tried += 1
         tmp = work / f"img_{sc['idx']:03d}_cand.jpg"
         downloaded = _download_image(c, tmp, runner, job, sc["idx"])
         if not downloaded:
+            _photo_unclaim(recent, c["id"], sc["idx"])
             continue
         r = {**r, **downloaded}
         cls = aspect_class(*_img_dims(tmp))
@@ -1331,6 +1385,7 @@ def pick_web_image(runner, job, q, work, sc, prod, recent, window, strict: bool 
                 landscape_backup = (tmp.replace(work / f"img_{sc['idx']:03d}_land.jpg"), c, qq, r)
             else:
                 tmp.unlink(missing_ok=True)
+                _photo_unclaim(recent, c["id"], sc["idx"])
             continue
         tmp.replace(out)
         runner.log(job, f"cena {sc['idx'] + 1}: foto {'aprovada' if strict else 'candidata de garantia, pendente de revisão'} ({cls}) busca '{qq}' [{n_q + 1}ª], relevância {r['reason']}, {len(pool)} candidatos válidos comparados, {time.time() - t0:.1f}s", step="visuals")
@@ -1594,16 +1649,27 @@ def _master_pack(runner, job, topic: str, work: Path, links: list | None = None,
     return None
 
 
-def _master_clip(runner, job, m: dict, sc: dict, vout: Path, prod: dict) -> dict | None:
-    """Fatia o mestre em tomadas inteiras (sem esticar clipes curtos); até 3 tentativas locais."""
-    import subprocess
+def _master_clip(runner, job, m: dict, sc: dict, vout: Path, prod: dict, used=None) -> dict | None:
+    """Corta a cena de dentro de UMA tomada do mestre: início e fim ficam nos limites dela (folga MASTER_EDGE) e o
+    trecho é reservado em UsedIntervals (o mesmo registro do YouTube e da garantia) antes do FFmpeg. Tomada menor
+    que a fala não serve; extração inválida devolve a reserva. Até 3 tentativas locais."""
     need = _scene_secs(sc)
+    reg = used if isinstance(used, UsedIntervals) else m.setdefault("_spans", UsedIntervals())
+    srcof = lambda s: str(s[0]) if len(s) == 3 else str(m["path"])
+    ln = lambda s: s[-1] - s[-2]
+
+    def keyof(s):
+        src, page = master_source(m, s)
+        return page or str(src)
+
+    def span(s):
+        start = round(s[-2] + MASTER_EDGE, 2)
+        return start, round(start + need, 2)
+
     with _SELECTION_LOCK:
-        cur = m.setdefault("cursor", {})  # fim já consumido por fonte: nunca reexibe os mesmos segundos
-        srcof = lambda s: str(s[0]) if len(s) == 3 else str(m["path"])
-        free = [s for s in m["shots"] if s not in m["used"] and s[-2] >= cur.get(srcof(s), 0.0)]
-        # prefere tomadas que cubram a fala sozinhas; senão as mais longas
-        ln = lambda s: s[-1] - s[-2]
+        taken = m.setdefault("used", set())
+        fits = lambda s: span(s)[1] + MASTER_EDGE <= s[-1] and reg.free(keyof(s), *span(s))
+        free = [s for s in m["shots"] if s not in taken and fits(s)]
         if m.get("user") or m.get("auto"):
             # intercala os vídeos base: cena 1 no vídeo 1, cena 2 no vídeo 2...
             srcs = sorted({srcof(s) for s in m["shots"]})
@@ -1613,38 +1679,50 @@ def _master_clip(runner, job, m: dict, sc: dict, vout: Path, prod: dict) -> dict
                 want = srcs[turn % len(srcs)]
                 free.sort(key=lambda s: (srcof(s) != want, s[-2]))
         else:
-            free.sort(key=lambda s: (ln(s) < need, -ln(s)))
+            free.sort(key=lambda s: -ln(s))
         # Fala × trecho: tomada onde o personagem/assunto citado aparece na legenda do vídeo base vem primeiro
         terms = _scene_terms(sc)
         if terms and m.get("subs"):
-            pool = [s for s in m["shots"] if s not in m["used"]]
-            hit = sorted(((_shot_score(m, s, terms), s) for s in pool), key=lambda x: -x[0])
+            hit = sorted(((_shot_score(m, s, terms), s) for s in free), key=lambda x: -x[0])
             best = [s for sc_, s in hit if sc_ > 0][:3]
             if best:
                 runner.log(job, f"cena {sc['idx'] + 1}: trecho casado com a fala", step="visuals")
                 free = best + [s for s in free if s not in best]
-    for shot in [x for x in free if ln(x) >= 1.5][:3] or free[:2]:
+    if not free and m.get("shots"):
+        runner.log(job, f"cena {sc['idx'] + 1}: nenhuma tomada livre do vídeo-mestre cobre {need:.1f}s dentro dos próprios limites", step="visuals")
+    for shot in free[:3]:
+        start, end = span(shot)
         with _SELECTION_LOCK:
-            if shot in m["used"]:
+            if shot in taken or not reg.reserve(keyof(shot), start, end):
                 continue
-            m["used"].add(shot)
-            src, a = (shot[0], shot[1]) if len(shot) == 3 else (m["path"], shot[0])
-            start = a + 0.1
-            cur[str(src)] = start + need
-            m["used"].update(x for x in m["shots"] if srcof(x) == str(src) and x[-2] < start + need)
-        vout.unlink(missing_ok=True)
-        _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(src),
-                        "-t", f"{need:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
+            taken.add(shot)
+        src = shot[0] if len(shot) == 3 else m["path"]
+        try:
+            vout.unlink(missing_ok=True)
+            _subprocess(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(src),
+                            "-t", f"{need:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-an", str(vout)])
+            ok = vout.exists() and vout.stat().st_size > 20000
+            real = _clip_secs(vout) if ok else 0.0
+        except BaseException:
+            reg.release(keyof(shot), start, end)
+            raise
+        # Duração medida no arquivo: nunca passa da fala (tolerância de 1 quadro) nem do fim da tomada.
+        if ok and real and (real > need + MASTER_FRAME or start + real > shot[-1]):
+            ok = False
+        if not ok:
+            reg.release(keyof(shot), start, end)
+            vout.unlink(missing_ok=True)
+            runner.log(job, f"cena {sc['idx'] + 1}: tomada do mestre descartada (arquivo inválido ou fora da janela: {real:.2f}s)", "warn", "visuals")
+            continue
         # Nem escolha da fonte nem histórico comprovam o conteúdo desta tomada.
         # Elegibilidade local; o checkpoint valida a resolução antes da publicação.
-        ok = vout.exists() and vout.stat().st_size > 20000
-        if ok:
-            selection = {"visual_verified": False, "review_status": "pending",
-                         "reason": "master_clip_not_visual_approval"}
-            if m.get("user") or m.get("auto"):
-                i = int(Path(src).stem.split("_")[-1])
-                return {"id": f"base{i}:{start:.1f}", "page": m["links"][i], "selection": selection}
-            return {"id": f"master:{m['vid']}:{start:.1f}", "page": f"https://www.youtube.com/watch?v={m['vid']}&t={int(start)}", "selection": selection}
+        selection = {"visual_verified": False, "review_status": "pending", "reason": "master_clip_not_visual_approval",
+                     "interval": [start, round(start + (real or need), 2)], "shot": [shot[-2], shot[-1]],
+                     "source_key": UsedIntervals.key(keyof(shot))}
+        if m.get("user") or m.get("auto"):
+            i = int(Path(src).stem.split("_")[-1])
+            return {"id": f"base{i}:{start:.1f}", "page": m["links"][i], "selection": selection}
+        return {"id": f"master:{m['vid']}:{start:.1f}", "page": f"https://www.youtube.com/watch?v={m['vid']}&t={int(start)}", "selection": selection}
     return None
 
 
@@ -1805,7 +1883,7 @@ def pick_visuals(runner, job, ctx) -> None:
         # Cena de "ruptura": cita alguém que não está no tema → busca fora do mestre.
         off_topic = not (master and master.get("user")) and any(nm not in (topic + " " + str((master or {}).get("hero") or "")).lower() for nm in proper_names(q0))
         if master and not off_topic:
-            c = _master_clip(runner, job, master, sc, work / f"vid_{sc['idx']:03d}.mp4", prod)
+            c = _master_clip(runner, job, master, sc, work / f"vid_{sc['idx']:03d}.mp4", prod, yt_used)
             if c:
                 aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube", "source_url": c["page"],
                                       "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
@@ -1823,7 +1901,8 @@ def pick_visuals(runner, job, ctx) -> None:
                 # Acervo: prefere uma mídia sua que combine com o assunto da cena; se nenhuma combinar, usa outra ainda não usada.
                 q_lib = sc.get("visual_query") or sc.get("visual_description") or sc["narration"][:60]
                 cands = [u for u in uploads if u["id"] not in recent[-window:]]
-                a = next((u for u in cands if relevant(q_lib, " ".join([u.get("description") or "", str((u.get("meta") or {}).get("tags") or "")]))), None) or (cands[0] if cands else None)
+                fit = [u for u in cands if relevant(q_lib, " ".join([u.get("description") or "", str((u.get("meta") or {}).get("tags") or "")]))]
+                a = next((u for u in fit + [u for u in cands if u not in fit] if _photo_claim(recent, u["id"], sc["idx"], window)), None)
                 if a:
                     url = runner.api.call("download_url", path=a["storage_path"])["url"]
                     _download(url, out)
@@ -1937,13 +2016,19 @@ def pick_visuals(runner, job, ctx) -> None:
             if dna_video_only(sc, prod):
                 raise NoMedia(f"cena {sc['idx'] + 1}: no_video_found — nenhum vídeo adequado (DNA video_only)")
             raise NoMedia(f"cena {sc['idx'] + 1}: nenhuma mídia adequada; tente novamente ou escolha uma mídia")
-        with state_lock:
-            recent.append(chosen.get("key") or chosen["id"])
+        recent.confirm(sc["idx"], chosen.get("key") or chosen["id"])
         return chosen
 
     finals = {}
 
     def run_scene(sc):
+        try:
+            _run_scene(sc)
+        except BaseException:
+            recent.abandon(sc["idx"])  # cena falhou: as mídias reservadas por ela voltam a ficar livres
+            raise
+
+    def _run_scene(sc):
         _check_cancel()
         cp = checkpoints[sc["id"]]
         recovered = cp.recover(ctx["assets"])
