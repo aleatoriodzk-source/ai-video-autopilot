@@ -333,6 +333,7 @@ def test_lock_on_another_scene_does_not_protect_this_one():
 class Checkpoint:
     def __init__(self, work, verifier=None):
         self.work, self.verifier, self.record, self.captured = work, verifier, {}, None
+        self.scene = dict(SC)
 
     def capture(self, path, asset):
         self.captured = asset
@@ -369,10 +370,23 @@ def test_video_only_rule_reaches_the_request_and_the_media_is_never_swapped(tmp_
     _, clip = stage
     prod = {**PR, "settings": {"media_rule": "video_only"}}
     verifier, server, _ = hook(tmp_path, lambda p: ok(p, prop("REJECTED", evidence=zones(p)[0], action_match=False)), prod=prod)
-    asset = publish(tmp_path, verifier, "video", clip.name)
+    api, checkpoint = Api(), Checkpoint(tmp_path, verifier)
+    selection_api = visual_checkpoint.SelectionApi(api, checkpoint)
+    with pytest.raises(visual_checkpoint.CandidateRejected):
+        selection_api.call("create_asset", asset={"kind": "video", "local_path": str(clip), "meta": {}})
     assert server.calls[0]["dna"] == {"media_rule": "video_only"}
-    assert asset["kind"] == "video" and Path(asset["local_path"]).name == clip.name          # rejeição não vira foto
-    assert asset["meta"]["selection"]["visual_verified"] is False and asset["meta"]["selection"]["temporal"]["decision"] == "REJECTED"
+    assert api.assets == [] and checkpoint.captured is None
+    assert checkpoint.scene["_verify_rejected"] == 1
+    substitute = tmp_path / "substitute.mp4"
+    substitute.write_bytes(b"substitute" * 64)
+    checkpoint.verifier, approved_server, _ = hook(tmp_path / "approved", approve, prod=prod)
+    selection_api.call("create_asset", asset={"kind": "video", "local_path": str(substitute), "meta": {}})
+    assert approved_server.calls[0]["dna"] == {"media_rule": "video_only"}
+    assert len(api.assets) == 1
+    asset = api.assets[0]
+    assert asset["kind"] == "video" and Path(asset["local_path"]).name == substitute.name
+    assert asset["meta"]["selection"]["visual_verified"] is True
+    assert asset["meta"]["selection"]["temporal"]["decision"] == "APPROVED"
 
 
 def test_verifier_crash_keeps_review_and_still_publishes(tmp_path):

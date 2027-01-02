@@ -1,0 +1,1131 @@
+{
+  "modo": "offline/simulado",
+  "chamadas_reais_gemini": 0,
+  "metodo": "sequencial; perf_counter; preparação fora do cronômetro; sem rede, FFmpeg ou mídia real",
+  "nao_comprova": "latência Gemini, produção real, ganho contra versão anterior ou meta de 5–15 minutos",
+  "tempo_total_cenas_ms": 23.40931399976398,
+  "resumo": [
+    {
+      "caso": "aprovacao_inicial",
+      "cenas": 30,
+      "tempo_medio_cena_ms": 0.10749740001756436,
+      "tempo_total_cenas_ms": 3.224922000526931,
+      "candidatos": 30,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 30,
+      "tempo_medio_substituicao_ms": null
+    },
+    {
+      "caso": "substituicao",
+      "cenas": 30,
+      "tempo_medio_cena_ms": 0.20397123334229642,
+      "tempo_total_cenas_ms": 6.119137000268893,
+      "candidatos": 60,
+      "reprovacoes": 30,
+      "chamadas_simuladas": 60,
+      "tempo_medio_substituicao_ms": 0.11350756665251538
+    },
+    {
+      "caso": "limite_revisao",
+      "cenas": 30,
+      "tempo_medio_cena_ms": 0.3839426666672807,
+      "tempo_total_cenas_ms": 11.518280000018422,
+      "candidatos": 90,
+      "reprovacoes": 90,
+      "chamadas_simuladas": 90,
+      "tempo_medio_substituicao_ms": null
+    },
+    {
+      "caso": "falha_revisao",
+      "cenas": 30,
+      "tempo_medio_cena_ms": 0.08489916663165786,
+      "tempo_total_cenas_ms": 2.546974998949736,
+      "candidatos": 30,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 30,
+      "tempo_medio_substituicao_ms": null
+    }
+  ],
+  "amostras": [
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 1,
+      "tempo_cena_ms": 0.23925899995447253,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 2,
+      "tempo_cena_ms": 0.12642699994103168,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 3,
+      "tempo_cena_ms": 0.11276999998699466,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 4,
+      "tempo_cena_ms": 0.16251500005637354,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 5,
+      "tempo_cena_ms": 0.16001900007722725,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 6,
+      "tempo_cena_ms": 0.1495509998221678,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 7,
+      "tempo_cena_ms": 0.11634900010903948,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 8,
+      "tempo_cena_ms": 0.15161399983298907,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 9,
+      "tempo_cena_ms": 0.09530100010124443,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 10,
+      "tempo_cena_ms": 0.08683900000505673,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 11,
+      "tempo_cena_ms": 0.10478199988028791,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 12,
+      "tempo_cena_ms": 0.134760000037204,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 13,
+      "tempo_cena_ms": 0.08251200006270665,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 14,
+      "tempo_cena_ms": 0.07735899998806417,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 15,
+      "tempo_cena_ms": 0.07570699995085306,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 16,
+      "tempo_cena_ms": 0.1121320001402637,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 17,
+      "tempo_cena_ms": 0.08440500005235663,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 18,
+      "tempo_cena_ms": 0.10977900001307717,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 19,
+      "tempo_cena_ms": 0.07816299989826803,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 20,
+      "tempo_cena_ms": 0.07498600007238565,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 21,
+      "tempo_cena_ms": 0.07221999999273976,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 22,
+      "tempo_cena_ms": 0.07313600008274079,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 23,
+      "tempo_cena_ms": 0.12858300010520907,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 24,
+      "tempo_cena_ms": 0.08341700004166341,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 25,
+      "tempo_cena_ms": 0.08688000002621266,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 26,
+      "tempo_cena_ms": 0.0741280000511324,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 27,
+      "tempo_cena_ms": 0.0856920000842365,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 28,
+      "tempo_cena_ms": 0.0781700000516139,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 29,
+      "tempo_cena_ms": 0.12753000009979587,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "aprovacao_inicial",
+      "iteracao": 30,
+      "tempo_cena_ms": 0.07993700000952231,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 1,
+      "tempo_cena_ms": 0.2321910001228389,
+      "tempo_substituicao_ms": 0.12277200016796996,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 2,
+      "tempo_cena_ms": 0.20747300004586577,
+      "tempo_substituicao_ms": 0.11727000014616351,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 3,
+      "tempo_cena_ms": 0.22248300001592725,
+      "tempo_substituicao_ms": 0.10559899988038524,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 4,
+      "tempo_cena_ms": 0.21647599987772992,
+      "tempo_substituicao_ms": 0.10271299993291905,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 5,
+      "tempo_cena_ms": 0.1813579999634385,
+      "tempo_substituicao_ms": 0.10830699989128334,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 6,
+      "tempo_cena_ms": 0.21287000004122092,
+      "tempo_substituicao_ms": 0.13686299985238293,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 7,
+      "tempo_cena_ms": 0.2247760000955168,
+      "tempo_substituicao_ms": 0.14608000014959543,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 8,
+      "tempo_cena_ms": 0.20968400008314347,
+      "tempo_substituicao_ms": 0.11281100000815059,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 9,
+      "tempo_cena_ms": 0.1947870000549301,
+      "tempo_substituicao_ms": 0.11966900001425529,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 10,
+      "tempo_cena_ms": 0.1961250000022119,
+      "tempo_substituicao_ms": 0.106503999859342,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 11,
+      "tempo_cena_ms": 0.18641699989530025,
+      "tempo_substituicao_ms": 0.10370599989073526,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 12,
+      "tempo_cena_ms": 0.17723499991006975,
+      "tempo_substituicao_ms": 0.1037869999436225,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 13,
+      "tempo_cena_ms": 0.22673000012218836,
+      "tempo_substituicao_ms": 0.10905600015576056,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 14,
+      "tempo_cena_ms": 0.20755199989253015,
+      "tempo_substituicao_ms": 0.10623899993333907,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 15,
+      "tempo_cena_ms": 0.17610800000511517,
+      "tempo_substituicao_ms": 0.10208899993813247,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 16,
+      "tempo_cena_ms": 0.18238799998471222,
+      "tempo_substituicao_ms": 0.10428200016576739,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 17,
+      "tempo_cena_ms": 0.18354200005887833,
+      "tempo_substituicao_ms": 0.10139899995920132,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 18,
+      "tempo_cena_ms": 0.18343400006415322,
+      "tempo_substituicao_ms": 0.10052299990093161,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 19,
+      "tempo_cena_ms": 0.17281099985666515,
+      "tempo_substituicao_ms": 0.10040799998023431,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 20,
+      "tempo_cena_ms": 0.23085399993760802,
+      "tempo_substituicao_ms": 0.1538649999019981,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 21,
+      "tempo_cena_ms": 0.23320500008594536,
+      "tempo_substituicao_ms": 0.13917000001129054,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 22,
+      "tempo_cena_ms": 0.18622700008563697,
+      "tempo_substituicao_ms": 0.10687600001801911,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 23,
+      "tempo_cena_ms": 0.18337000005885784,
+      "tempo_substituicao_ms": 0.10798499988595722,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 24,
+      "tempo_cena_ms": 0.2200819999416126,
+      "tempo_substituicao_ms": 0.1269669999146572,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 25,
+      "tempo_cena_ms": 0.18925199992736452,
+      "tempo_substituicao_ms": 0.10840899994946085,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 26,
+      "tempo_cena_ms": 0.17374499998368265,
+      "tempo_substituicao_ms": 0.09982100004890526,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 27,
+      "tempo_cena_ms": 0.2805270000862947,
+      "tempo_substituicao_ms": 0.1290689999677852,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 28,
+      "tempo_cena_ms": 0.2263879998736229,
+      "tempo_substituicao_ms": 0.11172899985467666,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 29,
+      "tempo_cena_ms": 0.18375700005890394,
+      "tempo_substituicao_ms": 0.1066550000814459,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "substituicao",
+      "iteracao": 30,
+      "tempo_cena_ms": 0.21729000013692712,
+      "tempo_substituicao_ms": 0.1046040001710935,
+      "candidatos": 2,
+      "reprovacoes": 1,
+      "chamadas_simuladas": 2
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 1,
+      "tempo_cena_ms": 0.2940350000244507,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 2,
+      "tempo_cena_ms": 0.5243010000413051,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 3,
+      "tempo_cena_ms": 0.3021130000888661,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 4,
+      "tempo_cena_ms": 0.267334000000119,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 5,
+      "tempo_cena_ms": 0.3229280000596191,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 6,
+      "tempo_cena_ms": 0.2794839999751275,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 7,
+      "tempo_cena_ms": 0.2638930000102846,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 8,
+      "tempo_cena_ms": 0.3337749999445805,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 9,
+      "tempo_cena_ms": 0.36228799990567495,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 10,
+      "tempo_cena_ms": 0.3838360000827379,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 11,
+      "tempo_cena_ms": 0.3466620000835974,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 12,
+      "tempo_cena_ms": 0.39558000003125926,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 13,
+      "tempo_cena_ms": 0.35382600003686093,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 14,
+      "tempo_cena_ms": 0.4082919999746082,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 15,
+      "tempo_cena_ms": 0.3500409998196119,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 16,
+      "tempo_cena_ms": 0.3779180001401983,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 17,
+      "tempo_cena_ms": 0.3552270000000135,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 18,
+      "tempo_cena_ms": 0.36459900002228096,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 19,
+      "tempo_cena_ms": 0.35575299989432096,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 20,
+      "tempo_cena_ms": 0.3059279999888531,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 21,
+      "tempo_cena_ms": 0.3243060000386322,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 22,
+      "tempo_cena_ms": 1.5150219999213732,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 23,
+      "tempo_cena_ms": 0.3419429999667045,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 24,
+      "tempo_cena_ms": 0.3194820001226617,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 25,
+      "tempo_cena_ms": 0.46967799994490633,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 26,
+      "tempo_cena_ms": 0.3463660000306845,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 27,
+      "tempo_cena_ms": 0.34956899980898015,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 28,
+      "tempo_cena_ms": 0.30607799999415874,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 29,
+      "tempo_cena_ms": 0.3177319999849715,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "limite_revisao",
+      "iteracao": 30,
+      "tempo_cena_ms": 0.28029100008097885,
+      "tempo_substituicao_ms": null,
+      "candidatos": 3,
+      "reprovacoes": 3,
+      "chamadas_simuladas": 3
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 1,
+      "tempo_cena_ms": 0.08601099989391514,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 2,
+      "tempo_cena_ms": 0.12454100010472757,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 3,
+      "tempo_cena_ms": 0.08829499984130962,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 4,
+      "tempo_cena_ms": 0.11423699993429182,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 5,
+      "tempo_cena_ms": 0.08205699987229309,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 6,
+      "tempo_cena_ms": 0.07482899991373415,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 7,
+      "tempo_cena_ms": 0.07510399996135675,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 8,
+      "tempo_cena_ms": 0.07541800005128607,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 9,
+      "tempo_cena_ms": 0.08904099991013936,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 10,
+      "tempo_cena_ms": 0.07477999997718143,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 11,
+      "tempo_cena_ms": 0.08649799997328955,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 12,
+      "tempo_cena_ms": 0.07415100003527186,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 13,
+      "tempo_cena_ms": 0.07416899984491465,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 14,
+      "tempo_cena_ms": 0.07298199989236309,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 15,
+      "tempo_cena_ms": 0.07277599979715887,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 16,
+      "tempo_cena_ms": 0.09010600001602143,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 17,
+      "tempo_cena_ms": 0.10320200021851633,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 18,
+      "tempo_cena_ms": 0.08488599996780977,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 19,
+      "tempo_cena_ms": 0.07602999994560378,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 20,
+      "tempo_cena_ms": 0.07422699991366244,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 21,
+      "tempo_cena_ms": 0.07317100016734912,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 22,
+      "tempo_cena_ms": 0.1205539999773464,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 23,
+      "tempo_cena_ms": 0.07921599990368122,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 24,
+      "tempo_cena_ms": 0.11304999998174026,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 25,
+      "tempo_cena_ms": 0.07896900001469476,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 26,
+      "tempo_cena_ms": 0.07486599997719168,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 27,
+      "tempo_cena_ms": 0.0743589998819516,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 28,
+      "tempo_cena_ms": 0.07583499996144383,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 29,
+      "tempo_cena_ms": 0.08925199995246658,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    },
+    {
+      "caso": "falha_revisao",
+      "iteracao": 30,
+      "tempo_cena_ms": 0.07436300006702368,
+      "tempo_substituicao_ms": null,
+      "candidatos": 1,
+      "reprovacoes": 0,
+      "chamadas_simuladas": 1
+    }
+  ]
+}

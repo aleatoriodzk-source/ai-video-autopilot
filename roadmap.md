@@ -1,5 +1,11 @@
 # Roadmap — Estúdio Inteligente (V3 + V2 + Multifaixa + Biblioteca)
 
+## Fechamento técnico 7394e1b — offline, teto de 4 créditos
+- [x] Corrigir exclusivamente o teste antigo video_only; S2-B/S3: 87 aprovados; servidor/limites: 32 aprovados.
+- [x] Benchmark offline reproduzível: 120 cenas simuladas, 210 candidatos/chamadas simuladas, 120 reprovações; sem Gemini/rede ou alegação de ganho real.
+- [x] ZIP íntegro: 74 entradas, 56 Python idênticos; somente o teste corrigido foi sincronizado após validação. Teste de paridade aprovado.
+- [ ] Conclusão operacional real: aguarda autorização para produção ponta a ponta e medição real; não executada no fechamento de zero chamadas Gemini.
+
 ## Scene Director Lab — preparação NASA (sem Gemini)
 - [x] Preparador NASA HTTP isolado, hashes fixados, MP4 ignorados localmente e suíte completa (91 aprovados).
 - [ ] Recuperar ambas as mídias NASA: alface validada e 8/8 quadros offline; raquetes bloqueadas por download_timeout. Aguarda nova preparação da fonte/rede, sem piloto real.
