@@ -42,3 +42,4 @@
 - Script generation and its single expansion reuse the same complete creative request; oversized DNA is rejected before AI, never sliced — prevents identity loss across calls.
 
 - Stage 5 partial failures stop automatic jobs in awaiting_review without completing visuals; database triggers serialize scene media writes with render/completion gates on the production row to prevent incomplete success.
+- verify_scene_media is authorized only by the server: the env allowlist, or the owner's stored settings (ai.verify_media) on a non-pilot job; the agent enables the verifier from heartbeat settings unless config.json carries a boolean temporal_verify, and VerifyClient stops calling after a run-wide block (auth, quota, budget) — the agent can never unlock AI calls and blocked runs do not waste requests.

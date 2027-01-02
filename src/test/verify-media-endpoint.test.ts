@@ -3,9 +3,9 @@ import { Route } from "@/routes/api/public/agent";
 
 // S2-B: endpoint HTTP real com banco em memória. Nenhuma chamada de rede: fetch é um dublê que não pode ser usado.
 const JOB = "00000000-0000-4000-8000-000000000001", PROD = "00000000-0000-4000-8000-000000000002", OTHER = "00000000-0000-4000-8000-000000000003";
-const state = vi.hoisted(() => ({ pilot: true, job: true, owner: "owner", production: "00000000-0000-4000-8000-000000000002", keys: vi.fn(), tables: [] as string[] }));
+const state = vi.hoisted(() => ({ pilot: true, job: true, owner: "owner", production: "00000000-0000-4000-8000-000000000002", keys: vi.fn(), settings: vi.fn(), tables: [] as string[] }));
 vi.mock("@tanstack/react-router", () => ({ createFileRoute: () => (options: unknown) => options }));
-vi.mock("@/server/tasks.server", () => ({ loadKeys: state.keys }));
+vi.mock("@/server/tasks.server", () => ({ loadKeys: state.keys, loadSettings: state.settings }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: {
   from(table: string) {
     state.tables.push(table);
@@ -32,12 +32,13 @@ const call = (payload: unknown, token = "test-only-credential".repeat(3)) => pos
 beforeEach(() => {
   Object.assign(state, { pilot: true, job: true, owner: "owner", production: PROD, tables: [] });
   state.keys.mockReset().mockResolvedValue({ gemini: "test-only-key-0000000000" });
+  state.settings.mockReset().mockResolvedValue({ ai: { verify_media: false } });
   net.mockReset();
   vi.stubGlobal("fetch", net);
   delete process.env["VERIFY_MEDIA_ALLOWED_PRODUCTIONS"];
 });
 
-it.each([true, false])("bloqueia por padrão com pilot_mode=%s no job guardado", async (pilot) => {
+it.each([true, false])("bloqueia com a verificação desligada pelo dono, pilot_mode=%s no job guardado", async (pilot) => {
   state.pilot = pilot;
   const res = await call(body());
   expect(res.status).toBeGreaterThanOrEqual(400);
@@ -74,4 +75,16 @@ it("recusa token ausente, job de outro usuário, job de outra produção e produ
   expect((await (await call(body())).json()).error.code).toBe("forbidden");
   expect(net).not.toHaveBeenCalled();
   expect(state.tables).not.toContain("usage_records");
+});
+
+it("fluxo real: configuração do dono ligada passa a autorização fora de piloto e continua bloqueada em piloto", async () => {
+  state.settings.mockResolvedValue({ ai: { verify_media: true } });
+  state.pilot = true;
+  expect((await (await call(body())).json()).error.code).toBe("not_authorized");
+  expect(state.tables).not.toContain("usage_records");
+  state.pilot = false;
+  const r = await (await call(body())).json();
+  expect(r.error?.code).toBe("ledger_unavailable"); // autorizado: chegou ao livro de consumo (em memória, sem reserva)
+  expect(state.tables).toContain("usage_records");
+  expect(net).not.toHaveBeenCalled(); // o banco em memória não grava reserva, então nenhuma chamada sai
 });

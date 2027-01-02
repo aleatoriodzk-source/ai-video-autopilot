@@ -57,6 +57,17 @@ describe("contrato e autorização", () => {
     expect(s.rows.map((x) => JSON.stringify(x)).join("")).not.toContain("kkkk");
     expect(sent).toContain("x-goog-api-key");
   });
+  it("fluxo real: a configuração do dono lida no servidor autoriza sem lista; desligada, ausente ou com falha bloqueia", async () => {
+    const on = setup({ allowList: undefined, ownerEnabled: async () => true });
+    expect(code(await verifySceneMedia(on.deps, on.caller, input()))).toBe("ok");
+    expect(on.fetchMock).toHaveBeenCalledTimes(1);
+    for (const ownerEnabled of [async () => false, async () => { throw new Error("db"); }, async () => "true" as unknown as boolean]) {
+      const s = setup({ allowList: "", ownerEnabled });
+      expect(code(await verifySceneMedia(s.deps, s.caller, input()))).toBe("not_authorized");
+      expect(s.fetchMock).not.toHaveBeenCalled();
+      expect(s.rows).toHaveLength(0);
+    }
+  });
   it("bloqueia por padrão: sem lista, lista de outra produção ou curinga", async () => {
     for (const allowList of [undefined, "", "*", "true", "00000000-0000-4000-8000-000000000099"]) {
       const s = setup({ allowList });

@@ -206,5 +206,5 @@ def test_verifier_is_deterministic_and_standalone():
     src = Path(tv.__file__).read_text(encoding="utf-8")
     imports = [l.strip() for l in src.splitlines() if l.startswith(("import ", "from "))]
     assert imports == ["from __future__ import annotations", "import math"]
-    for f in ("visuals.py", "visual_checkpoint.py", "agent.py"):                       # produção não usa o núcleo
-        assert "temporal_verifier" not in (Path(tv.__file__).parent / f).read_text(encoding="utf-8", errors="ignore")
+    for f in ("visuals.py", "visual_checkpoint.py", "agent.py"):       # produção só chega ao núcleo por verify_client
+        assert "import temporal_verifier" not in (Path(tv.__file__).parent / f).read_text(encoding="utf-8", errors="ignore")

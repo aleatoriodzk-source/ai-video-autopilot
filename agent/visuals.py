@@ -1801,13 +1801,19 @@ def _source_digest(path: Path) -> str:
     return _SOURCE_DIGESTS[key]
 
 
-def temporal_verify_enabled(runner) -> bool:
-    """S2-B: desligada por padrão; só o valor booleano True no config do agente liga."""
-    return (getattr(runner, "cfg", None) or {}).get("temporal_verify") is True
+def temporal_verify_enabled(runner, settings=None, job=None) -> bool:
+    """config.json decide quando traz um booleano (True liga, False desliga no PC). Sem ele, vale a configuração do dono
+    vinda do servidor (ai.verify_media) e jobs de piloto controlado ficam fora. O servidor continua sendo a autoridade."""
+    local = (getattr(runner, "cfg", None) or {}).get("temporal_verify")
+    if isinstance(local, bool):
+        return local
+    if ((job or {}).get("payload") or {}).get("pilot_mode") is True:
+        return False
+    return ((settings or {}).get("ai") or {}).get("verify_media") is True
 
 
-def _temporal_client(runner, work):
-    if not temporal_verify_enabled(runner):
+def _temporal_client(runner, work, settings=None, job=None):
+    if not temporal_verify_enabled(runner, settings, job):
         return None
     import verify_client  # importado só com a flag ligada: o caminho padrão não muda
     return verify_client.VerifyClient(runner.api.url, getattr(runner.api, "_headers", {}), Path(work) / ".temporal_verify",
@@ -2171,7 +2177,7 @@ def pick_visuals(runner, job, ctx) -> None:
                                                  chosen.get("query") or _anchor(sc), chosen.get("source") or "agente", chosen.get("url"))
         _live_thumb(runner, work / f"img_{sc['idx']:03d}.jpg", chosen["id"], prod["id"], sc["idx"])
 
-    tverify = _temporal_client(runner, work)  # None com a flag desligada (padrão)
+    tverify = _temporal_client(runner, work, s, job)  # None quando desligada no PC, no servidor ou em piloto
     failures = []
     CANCEL.clear()
     runner.update(job, wait_reason=f"Mídia: {reused}/{total} concluídas; {reused} reaproveitadas; até {workers} workers reais")

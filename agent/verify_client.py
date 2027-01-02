@@ -28,6 +28,8 @@ PHASES = ("main", "border_probe")
 MAX_FRAMES = 12
 MAX_FRAME_BYTES = 200_000
 FRAME_WIDTH = 512
+# Bloqueios que não mudam dentro da mesma execução: depois de um deles o cliente para de chamar o servidor.
+HALT_CODES = {"not_authorized", "forbidden", "no_key", "auth", "quota_daily", "circuit_open", "budget_calls", "budget_tokens"}
 _SUCCESS_KEYS = {"ok", "model", "prompt_version", "phase", "proposal", "usage", "latency_ms"}
 
 
@@ -97,6 +99,7 @@ class VerifyClient:
         self._lock = threading.Lock()
         self._flights: dict[str, _Flight] = {}
         self.http_calls = 0
+        self.halted = None  # erro que vale para a execução inteira: nenhuma outra solicitação sai depois dele
 
     # ---- transporte: uma tentativa, sem retry -------------------------------------------------
     def _http_post(self, payload):
@@ -179,6 +182,8 @@ class VerifyClient:
         hit = self._read(cache)
         if hit and hit.get("key") == key and isinstance(hit.get("proposal"), dict):
             return {"proposal": hit["proposal"], "error": None, "cached": True, "http": False}
+        if self.halted:  # sem autorização, chave, cota ou orçamento: não gasta mais nenhuma chamada nesta execução
+            return fail(dict(self.halted))
         if len(samples) > MAX_FRAMES or sum(s["zone"] == tv.INSIDE for s in samples) < tv.MIN_INSIDE:
             return fail(_error("invalid_samples", "local", "amostras fora do limite"))
         try:
@@ -197,6 +202,8 @@ class VerifyClient:
                    "window_s": [c["window"][0], c["window"][1]], "duration_s": c["duration_s"],
                    "prompt_version": PROMPT_VERSION, "model": c["model"], "request": c["request"], "dna": c["dna"], "frames": frames}
         ok, err = self._send(payload)
+        if err and err.get("code") in HALT_CODES:
+            self.halted = {k: err.get(k) for k in ("code", "class", "message")}
         if err:
             return {"proposal": None, "error": err, "cached": False, "http": True}
         self._write(cache, {"key": key, "proposal": ok["proposal"], "model": ok["model"], "prompt_version": ok["prompt_version"],

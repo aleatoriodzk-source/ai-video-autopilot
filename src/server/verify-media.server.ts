@@ -211,6 +211,8 @@ export type VerifyDeps = {
   /** Uma única chave; nunca há rotação. */
   apiKey: () => Promise<string | undefined>;
   allowList: string | undefined;
+  /** Etapa 5 real: o dono liga a verificação nas próprias configurações (lidas no servidor) e o job não é piloto. */
+  ownerEnabled?: () => Promise<boolean>;
   productionOwner: (productionId: string) => Promise<string | null>;
   now?: () => Date;
 };
@@ -224,7 +226,8 @@ export async function verifySceneMedia(deps: VerifyDeps, caller: VerifyCaller, r
   const { job, userId } = caller;
   if (job.id !== i.job_id || job.user_id !== userId || !job.production_id || job.production_id !== i.production_id) return verifyError("forbidden");
   if ((await deps.productionOwner(i.production_id)) !== userId) return verifyError("forbidden");
-  if (!verifyAuthorized(i.production_id, deps.allowList)) return verifyError("not_authorized");
+  // Autorização só do servidor: lista explícita OU configuração guardada do dono. Nada enviado pelo agente libera.
+  if (!verifyAuthorized(i.production_id, deps.allowList) && (await deps.ownerEnabled?.().catch(() => false)) !== true) return verifyError("not_authorized");
   const key = (await deps.apiKey())?.split(/[\s,;]+/).find((k) => k.trim().length >= 10)?.trim();
   if (!key) return verifyError("no_key");
 

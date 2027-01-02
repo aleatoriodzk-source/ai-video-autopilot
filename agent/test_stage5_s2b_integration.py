@@ -397,3 +397,42 @@ def test_flag_off_keeps_the_previous_behaviour(tmp_path, cfg):
 def test_flag_is_off_in_the_shipped_config():
     for f in Path(__file__).parent.glob("config*.json"):
         assert "temporal_verify" not in f.read_text(encoding="utf-8")
+
+
+# ---- Etapa 5 real: quem liga a verificação e quando ela para de chamar ----
+ON = {"ai": {"verify_media": True}}
+
+
+@pytest.mark.parametrize("cfg,settings,job,expected", [
+    ({}, ON, {"id": JOB}, True),                                   # dono ligou no servidor
+    (None, ON, {"id": JOB, "payload": {}}, True),
+    ({}, {"ai": {"verify_media": False}}, {"id": JOB}, False),     # dono desligou
+    ({}, {"ai": {"verify_media": "true"}}, {"id": JOB}, False),    # só booleano vale
+    ({}, {}, {"id": JOB}, False),
+    ({"temporal_verify": False}, ON, {"id": JOB}, False),          # desligada neste PC
+    ({}, ON, {"id": JOB, "payload": {"pilot_mode": True}}, False), # piloto controlado nunca chama IA
+    ({"temporal_verify": True}, {}, {"id": JOB}, True),
+])
+def test_owner_setting_turns_the_real_flow_on_and_pilot_or_local_off_wins(tmp_path, cfg, settings, job, expected):
+    runner = Runner(cfg)
+    runner.cfg = cfg
+    runner.api = type("A", (), {"url": "http://local.invalid/api", "_headers": {}})()
+    assert visuals.temporal_verify_enabled(runner, settings, job) is expected
+    assert (visuals._temporal_client(runner, tmp_path, settings, job) is not None) is expected
+
+
+@pytest.mark.parametrize("code,klass", [("not_authorized", "blocked"), ("no_key", "auth"), ("auth", "auth"), ("quota_daily", "quota"),
+                                        ("circuit_open", "quota"), ("budget_calls", "budget"), ("budget_tokens", "budget")])
+def test_run_wide_block_stops_every_later_call(tmp_path, code, klass):
+    c, server = client(tmp_path, lambda p: err(403, code, klass))
+    first, second = run(c, scene=0), run(c, scene=1, sha="b" * 64)
+    assert len(server.calls) == 1 and second["http_calls"] == 0
+    assert first["decision"] == second["decision"] == "NEEDS_REVIEW" and second["error"]["code"] == code
+    assert decisions(tmp_path) == []
+
+
+def test_transient_errors_do_not_halt_the_next_scene(tmp_path):
+    answers = iter([err(429, "rate_rpm", "rate_limit"), None])
+    c, server = client(tmp_path, lambda p: next(answers) or approve(p))
+    assert run(c, scene=0)["decision"] == "NEEDS_REVIEW"
+    assert run(c, scene=1, sha="b" * 64)["decision"] == "APPROVED" and len(server.calls) == 2

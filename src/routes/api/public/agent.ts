@@ -158,7 +158,7 @@ export const Route = createFileRoute("/api/public/agent")({
               return json({ b64 });
             }
             case "verify_scene_media": {
-              // S2-B: bloqueada por padrão (piloto ou não). Só passa a produção listada em VERIFY_MEDIA_ALLOWED_PRODUCTIONS,
+              // S2-B: passa a produção listada em VERIFY_MEDIA_ALLOWED_PRODUCTIONS ou, fora de piloto, o dono com ai.verify_media ligado,
               // conferida contra o job guardado — nada que o agente envie ou grave no job libera a chamada.
               const job = await ownJob(body.job_id);
               const vm = await import("@/server/verify-media.server");
@@ -167,6 +167,8 @@ export const Route = createFileRoute("/api/public/agent")({
                 fetch: (input, init) => fetch(input, init),
                 apiKey: async () => (await tasks.loadKeys(userId)).gemini ?? process.env["GEMINI_API_KEY"],
                 allowList: process.env[vm.VERIFY_ALLOW_ENV],
+                // Piloto controlado nunca chama IA por esta via; fora dele vale a configuração guardada do dono.
+                ownerEnabled: async () => (job.payload as Record<string, unknown> | null)?.["pilot_mode"] !== true && (await tasks.loadSettings(db, userId)).ai.verify_media === true,
                 productionOwner: async (id) => {
                   const { data } = await db.from("productions").select("user_id").eq("id", id).maybeSingle();
                   return data?.user_id ?? null;
