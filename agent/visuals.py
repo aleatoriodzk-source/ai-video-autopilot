@@ -791,7 +791,7 @@ def youtube_clip(runner, job, q: str, sc: dict, out: Path, used: set) -> dict | 
     eligible = []
     seen_candidates = set()
     for e in entries:
-        if not e.get("id") or e["id"] in seen_candidates or banned_title(_anim).search(e.get("title") or ""):
+        if not e.get("id") or e["id"] in seen_candidates or e["id"] in (sc.get("_rejected") or ()) or banned_title(_anim).search(e.get("title") or ""):
             continue
         seen_candidates.add(e["id"])
         decision = video_candidate_relevance(e, sc, q)
@@ -1296,7 +1296,9 @@ def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
     if not video_only:
         sources = sources[:1]  # misto: 1 tentativa de vídeo, depois foto HD direto
     for name, fn in sources:
-        for _ in range(2 if video_only else 1):
+        tries = 2 if video_only else 1
+        # Reprovado pelo Gemini: busca um substituto na mesma fonte, até MAX_VERIFY_CANDIDATES por cena.
+        while tries > 0 and sc.get("_verify_rejected", 0) < MAX_VERIFY_CANDIDATES:
             try:
                 c = fn(runner, job, q, sc, vout, yt_used)
             except Exception as exc:
@@ -1305,14 +1307,22 @@ def _web_pick(runner, job, q, work, sc, prod, recent, window, yt_used):
             if not c:
                 break
             if not _video_ok(vout):
+                tries -= 1
                 continue
             # Metadados e sinal técnico só elegem candidatos, nunca comprovam personagem/ação.
             selection = {**(c.get("selection") or {}), "visual_verified": False,
                          "review_status": "pending", "reason": "metadata_eligible_not_visual_approval"}
             lic = "Trecho curto do TikTok — uso transformativo/comentário; verifique antes de monetizar" if name == "tiktok" else "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar"
-            aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": name, "source_url": c["page"],
-                                  "license": lic, "attribution": f"{c['channel']} — {c['title']}"[:200], "local_path": str(vout), "description": q,
-                                  "meta": {"selection": selection}})["id"]
+            try:
+                aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": name, "source_url": c["page"],
+                                      "license": lic, "attribution": f"{c['channel']} — {c['title']}"[:200], "local_path": str(vout), "description": q,
+                                      "meta": {"selection": selection}})["id"]
+            except CandidateRejected:
+                if name == "youtube":
+                    sc.setdefault("_rejected", []).append(str(c["id"]).split(":")[1])
+                runner.log(job, f"cena {sc['idx'] + 1}: candidato reprovado na verificação visual — buscando substituto "
+                                f"({sc.get('_verify_rejected', 0)}/{MAX_VERIFY_CANDIDATES})", "warn", "visuals")
+                continue
             runner.log(job, f"cena {sc['idx'] + 1}: vídeo candidato, pendente de revisão visual humana", "warn", "visuals")
             return {"id": aid, "key": c["id"], "selection": selection}
     vout.unlink(missing_ok=True)
@@ -1788,6 +1798,9 @@ def _live_thumb(runner, src, asset_id, prod_id, idx):
         pass
 
 
+from visual_checkpoint import CandidateRejected  # noqa: E402
+
+MAX_VERIFY_CANDIDATES = 3      # vídeos reprovados pelo Gemini por cena antes de desistir (cada um: no máximo 2 chamadas)
 _TEMPORAL_SOURCES: dict = {}   # nome do arquivo da cena -> (vídeo de origem, [início, fim] absolutos)
 _SOURCE_DIGESTS: dict = {}
 
@@ -1844,6 +1857,10 @@ def _temporal_verifier(runner, job, sc, prod, image_only, client):
     def verifier(path, selection):
         import hashlib
         path = Path(path)
+        if sc.get("_verify_rejected", 0) >= MAX_VERIFY_CANDIDATES:
+            # Limite de candidatos da cena: não gasta mais chamadas; o vídeo segue só como candidato para revisão humana.
+            return {**selection, "visual_verified": False, "review_status": "pending",
+                    "temporal": {"decision": "NEEDS_REVIEW", "notes": ["candidate_cap"]}}
         src, iv = _TEMPORAL_SOURCES.get(path.name) or (None, None)
         sel = selection.get("interval")
         if src and sel and [float(x) for x in sel] == [float(x) for x in iv] and Path(src).is_file():
@@ -1863,11 +1880,31 @@ def _temporal_verifier(runner, job, sc, prod, image_only, client):
                      "context": sc.get("narration") or ""},
             dna={"media_rule": (sc.get("_dna") or {}).get("media_rule") or (prod.get("settings") or {}).get("media_rule")})
         approved = res["decision"] == "APPROVED"
+        sc["_verify_n"] = sc.get("_verify_n", 0) + 1
+        sc.setdefault("_verify_first", res["decision"])
+        sc["_verify_last"] = res["decision"]
+        if res["decision"] == "REJECTED":
+            _TEMPORAL_SOURCES.pop(path.name, None)  # o substituto não herda a origem do candidato reprovado
         runner.log(job, f"cena {sc['idx'] + 1}: verificação temporal {res['decision']} ({res['http_calls']} chamada(s))",
                    "info" if approved else "warn", "visuals")
         return {**selection, "visual_verified": approved, "review_status": "approved" if approved else "pending",
                 "temporal": {**verify_client.summary(res), "scope": scope}}
     return verifier
+
+
+def stage5_metrics(scenes, scene_secs, client, total_s) -> dict:
+    """Medições reais da execução (nada estimado): tempos por cena, tempo no Gemini, candidatos, chamadas e tokens."""
+    secs = list(scene_secs.values())
+    st = getattr(client, "stats", None) or {}
+    verified = [sc for sc in scenes if sc.get("_verify_first")]
+    verify_s = float(st.get("seconds", 0.0))
+    return {"total_s": round(total_s, 1), "scenes": len(secs), "avg_scene_s": round(sum(secs) / len(secs), 1) if secs else 0.0,
+            "search_s": round(max(0.0, sum(secs) - verify_s), 1), "verify_s": round(verify_s, 1),
+            "candidates": sum(sc.get("_verify_n", 0) for sc in scenes), "http_calls": getattr(client, "http_calls", 0) if client else 0,
+            "cache_hits": st.get("cache_hits", 0), "tokens_in": st.get("tokens_in", 0), "tokens_out": st.get("tokens_out", 0),
+            "verified_scenes": len(verified), "first_try_approved": sum(sc["_verify_first"] == "APPROVED" for sc in verified),
+            "replaced": sum(1 for sc in verified if sc.get("_verify_n", 0) > 1 and sc.get("_verify_last") == "APPROVED"),
+            "halted": (getattr(client, "halted", None) or {}).get("code")}
 
 
 def pick_visuals(runner, job, ctx) -> None:
@@ -2004,14 +2041,22 @@ def pick_visuals(runner, job, ctx) -> None:
         # Cena de "ruptura": cita alguém que não está no tema → busca fora do mestre.
         off_topic = not (master and master.get("user")) and any(nm not in (topic + " " + str((master or {}).get("hero") or "")).lower() for nm in proper_names(q0))
         if master and not off_topic:
-            c = _master_clip(runner, job, master, sc, work / f"vid_{sc['idx']:03d}.mp4", prod, yt_used)
-            if c:
-                aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube", "source_url": c["page"],
-                                      "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
-                                      "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(work / f"vid_{sc['idx']:03d}.mp4"), "description": q0,
-                                      "meta": {"selection": c["selection"]}})["id"]
+            while sc.get("_verify_rejected", 0) < MAX_VERIFY_CANDIDATES:
+                c = _master_clip(runner, job, master, sc, work / f"vid_{sc['idx']:03d}.mp4", prod, yt_used)
+                if not c:
+                    break
+                try:
+                    aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube", "source_url": c["page"],
+                                          "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
+                                          "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(work / f"vid_{sc['idx']:03d}.mp4"), "description": q0,
+                                          "meta": {"selection": c["selection"]}})["id"]
+                except CandidateRejected:
+                    runner.log(job, f"cena {sc['idx'] + 1}: trecho do vídeo-mestre reprovado na verificação visual — tentando outra tomada "
+                                    f"({sc.get('_verify_rejected', 0)}/{MAX_VERIFY_CANDIDATES})", "warn", "visuals")
+                    continue
                 chosen = {"id": aid, "key": c["id"]}
                 runner.log(job, f"cena {sc['idx'] + 1}: trecho do vídeo-mestre", step="visuals")
+                break
         if not chosen and (is_pop(q0, topic) or image_only):
             # Cultura pop / filmes / famosos: bancos de estoque não têm isso — vai direto no YouTube e na web.
             chosen = _web_pick(runner, job, q0, work, sc, prod, recent, window, yt_used)
@@ -2115,13 +2160,17 @@ def pick_visuals(runner, job, ctx) -> None:
             real = _clip_secs(vout) if vout.exists() else 0.0
             if _video_ok(vout) and 0 < real <= need + MASTER_FRAME and a + real <= pick[-1]:
                 runner.log(job, f"cena {sc['idx'] + 1}: tomada do mestre candidata {a:.2f}–{a + real:.2f}s (tomada {pick[-2]:.2f}–{pick[-1]:.2f}s) — revisão visual obrigatória", "warn", "visuals")
-                aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube",
-                                      "source_url": (f"{page}&t={int(a)}" if page else f"https://www.youtube.com/watch?v={master['vid']}&t={int(a)}"),
-                                      "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
-                                      "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(vout), "description": q0,
-                                      "meta": {"selection": {"reason": "master_guarantee_candidate", "interval": [a, round(a + real, 2)],
-                                                             "shot": [pick[-2], pick[-1]], "source_key": UsedIntervals.key(page or str(msrc))}}})["id"]
-                chosen = {"id": aid, "key": f"master:{master['vid']}:{a:.1f}"}
+                try:
+                    aid = runner.api.call("create_asset", asset={"production_id": prod["id"], "kind": "video", "source": "youtube",
+                                          "source_url": (f"{page}&t={int(a)}" if page else f"https://www.youtube.com/watch?v={master['vid']}&t={int(a)}"),
+                                          "license": "Trecho curto do YouTube — uso transformativo/comentário; verifique antes de monetizar",
+                                          "attribution": f"{master['channel']} — {master['title']}"[:200], "local_path": str(vout), "description": q0,
+                                          "meta": {"selection": {"reason": "master_guarantee_candidate", "interval": [a, round(a + real, 2)],
+                                                                 "shot": [pick[-2], pick[-1]], "source_key": UsedIntervals.key(page or str(msrc))}}})["id"]
+                    chosen = {"id": aid, "key": f"master:{master['vid']}:{a:.1f}"}
+                except CandidateRejected:
+                    vout.unlink(missing_ok=True)
+                    runner.log(job, f"cena {sc['idx'] + 1}: tomada de garantia reprovada na verificação visual", "warn", "visuals")
             else:
                 yt_used.release(page or str(msrc), a, a + need)
                 vout.unlink(missing_ok=True)
@@ -2141,6 +2190,8 @@ def pick_visuals(runner, job, ctx) -> None:
         return chosen
 
     finals = {}
+    scene_secs: dict = {}
+    t_stage = time.monotonic()
 
     def run_scene(sc):
         try:
@@ -2164,7 +2215,13 @@ def pick_visuals(runner, job, ctx) -> None:
             cp.record.pop(key, None)
         cp.begin()
         cp.verifier = _temporal_verifier(runner, job, sc, prod, image_only, tverify)
-        chosen = process_scene(sc["idx"] + 1, sc, cp.stage, SelectionRunner(runner, cp))
+        t_scene = time.monotonic()
+        try:
+            chosen = process_scene(sc["idx"] + 1, sc, cp.stage, SelectionRunner(runner, cp))
+        except CandidateRejected as rejected:
+            raise NoMedia(f"cena {sc['idx'] + 1}: candidates_rejected — nenhum candidato passou na verificação visual") from rejected
+        finally:
+            scene_secs[sc["idx"]] = time.monotonic() - t_scene
         path = cp.stage / cp.record["file"] if cp.record.get("file") else cp.stage / f"vid_{sc['idx']:03d}.mp4"
         if not cp.record.get("file") and (not path.exists() or not valid(path)):
             path = cp.stage / f"img_{sc['idx']:03d}.jpg"
@@ -2210,6 +2267,11 @@ def pick_visuals(runner, job, ctx) -> None:
         kill_children()
         raise
     pool.shutdown(wait=True)
+    mt = stage5_metrics(ctx["scenes"], scene_secs, tverify, time.monotonic() - t_stage)
+    runner.log(job, f"Etapa 5 medições: {mt['total_s']}s no total; {mt['scenes']} cenas, média {mt['avg_scene_s']}s; busca/download {mt['search_s']}s; "
+                    f"Gemini {mt['verify_s']}s, {mt['candidates']} candidatos, {mt['http_calls']} chamadas, {mt['cache_hits']} do cache, "
+                    f"{mt['tokens_in']} tokens; aprovados na 1ª tentativa {mt['first_try_approved']}/{mt['verified_scenes']}; "
+                    f"substituídos com sucesso {mt['replaced']}" + (f"; verificação suspensa ({mt['halted']})" if mt["halted"] else ""), step="visuals")
     publish_plan_options(runner, job, prod, ctx, plan_opts, image_only)
     # Falha de rede/painel: a produção volta e refaz só essas cenas. Busca esgotada: segue com mídia provisória marcada.
     hard = [(i, e) for i, e, nomedia in failures if not nomedia]

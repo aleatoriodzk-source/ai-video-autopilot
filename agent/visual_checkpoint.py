@@ -15,6 +15,10 @@ def digest(path):
     return value.hexdigest()
 
 
+class CandidateRejected(Exception):
+    """Vídeo reprovado pela verificação visual: não é publicado; quem escolheu busca um substituto (com limite)."""
+
+
 class SceneCheckpoint:
     def __init__(self, ctx, scene, valid):
         self.scene, self.valid = scene, valid
@@ -174,6 +178,11 @@ class SelectionApi:
             except Exception as e:  # noqa: BLE001
                 asset["meta"]["selection"] = {**asset["meta"]["selection"], "visual_verified": False, "review_status": "pending",
                                               "temporal": {"decision": "NEEDS_REVIEW", "error": {"code": "verifier_failure", "class": type(e).__name__}}}
+            if (asset["meta"]["selection"].get("temporal") or {}).get("decision") == "REJECTED":
+                # Só REJECTED troca de candidato; erro, limite ou dúvida continuam como revisão do próprio candidato.
+                scene = self.checkpoint.scene
+                scene["_verify_rejected"] = scene.get("_verify_rejected", 0) + 1
+                raise CandidateRejected(f"cena {scene.get('idx', 0) + 1}: candidato reprovado na verificação visual")
         # Published metadata always points to the eventual canonical scene file.
         asset["local_path"] = str(self.checkpoint.work / path.name)
         self.checkpoint.capture(path, asset=asset)

@@ -1,5 +1,6 @@
 // S2-B — verificação temporal dedicada da Etapa 5. Isolada de aiJson/geminiJson/geminiOne:
-// exatamente UMA chamada HTTP por solicitação, sem retry, sem rotação de chaves e sem fallback de modelo.
+// exatamente UMA chamada HTTP por solicitação, sem retry e sem fallback de modelo. Com várias chaves, o pool escolhe
+// uma com capacidade ANTES da chamada; uma chave limitada nunca é trocada por outra na mesma solicitação.
 // O modelo só PROPÕE; a decisão final é do núcleo determinístico no agente (agent/temporal_verifier.py).
 // Orçamento e duplicidade são decididos aqui, no livro persistente (usage_records), nunca só em memória.
 import { z } from "zod";
@@ -11,9 +12,76 @@ export const VERIFY_LIMITS = {
   frames: 12, frameBytes: 200_000, totalBytes: 3_000_000, timeoutMs: 30_000,
   perCandidate: 2, perProductionCalls: 30, perProductionTokens: 400_000,
   tokensPerFrame: 300, tokensText: 600,
+  keyFailures: 3, keyCooldownMs: 60_000, keyAuthCooldownMs: 600_000,
 } as const;
 /** Autorização explícita: lista de produções liberadas, definida só no servidor. Vazia = tudo bloqueado. */
 export const VERIFY_ALLOW_ENV = "VERIFY_MEDIA_ALLOWED_PRODUCTIONS";
+
+/** Chaves distintas, na ordem informada. Nunca aparecem em log, erro ou resposta. */
+export function parseGeminiKeys(raw: string | undefined): string[] {
+  return [...new Set((raw ?? "").split(/[\s,;]+/).map((k) => k.trim()).filter((k) => k.length >= 10))];
+}
+type KeyState = { dailyUntil: number; cooldownUntil: number; failures: number; inFlight: number; windowStart: number; rpm: number; tpm: number; calls: number; tokens: number };
+export type KeyPick = { key: string; id: string } | { blocked: "daily" | "cooldown"; retry_after_s: number };
+/** Pool em memória do servidor (por instância): distribui entre as chaves do usuário e respeita cota, limite por minuto e
+ *  falhas de cada uma. O orçamento da produção continua no livro persistente — o pool nunca o substitui. */
+export class GeminiKeyPool {
+  private states = new Map<string, KeyState>();
+  private state(key: string, now: number): KeyState {
+    let s = this.states.get(key);
+    if (!s) {
+      s = { dailyUntil: 0, cooldownUntil: 0, failures: 0, inFlight: 0, windowStart: now, rpm: 0, tpm: 0, calls: 0, tokens: 0 };
+      this.states.set(key, s);
+    }
+    if (now - s.windowStart >= 60_000) Object.assign(s, { windowStart: now, rpm: 0, tpm: 0 });
+    if (s.failures >= VERIFY_LIMITS.keyFailures && s.cooldownUntil <= now) s.failures = 0;
+    return s;
+  }
+  /** Chave livre com menos chamadas em andamento e menos uso no minuto. Sem chave livre, diz por quê (sem chamar). */
+  pick(keys: string[], now: Date): KeyPick {
+    const ms = now.getTime();
+    const all = keys.map((key) => ({ key, s: this.state(key, ms) }));
+    const free = all.filter(({ s }) => s.dailyUntil <= ms && s.cooldownUntil <= ms && s.failures < VERIFY_LIMITS.keyFailures);
+    if (free.length === 0) {
+      const waits = all.filter(({ s }) => s.dailyUntil <= ms).map(({ s }) => s.cooldownUntil - ms);
+      return waits.length === 0 ? { blocked: "daily", retry_after_s: 0 } : { blocked: "cooldown", retry_after_s: Math.max(1, Math.ceil(Math.min(...waits) / 1000)) };
+    }
+    free.sort((a, b) => a.s.inFlight - b.s.inFlight || a.s.rpm - b.s.rpm || a.s.tpm - b.s.tpm);
+    const chosen = free[0]!;
+    chosen.s.inFlight += 1;
+    return { key: chosen.key, id: chosen.key };
+  }
+  /** Solicitação barrada antes de chegar ao provedor: devolve a vaga sem contar uso. */
+  release(id: string, now: Date) {
+    const s = this.state(id, now.getTime());
+    s.inFlight = Math.max(0, s.inFlight - 1);
+  }
+  record(id: string, outcome: "ok" | VerifyErrorCode, tokens: number, now: Date, retryAfterS?: number) {
+    const ms = now.getTime();
+    const s = this.state(id, ms);
+    s.inFlight = Math.max(0, s.inFlight - 1);
+    s.rpm += 1;
+    s.calls += 1;
+    s.tpm += Math.max(0, tokens);
+    s.tokens += Math.max(0, tokens);
+    if (outcome === "ok") s.failures = 0;
+    else if (outcome === "quota_daily") s.dailyUntil = new Date(quotaDayStart(now)).getTime() + 86_400_000;
+    else if (outcome === "rate_rpm" || outcome === "rate_tpm") s.cooldownUntil = ms + Math.max(5, retryAfterS ?? 60) * 1000;
+    else if (outcome === "auth") s.cooldownUntil = ms + VERIFY_LIMITS.keyAuthCooldownMs;
+    else if (outcome === "unavailable" || outcome === "timeout") {
+      s.failures += 1;
+      if (s.failures >= VERIFY_LIMITS.keyFailures) s.cooldownUntil = ms + VERIFY_LIMITS.keyCooldownMs;
+    }
+  }
+  /** Só contagens: nenhuma chave sai daqui. */
+  stats(keys: string[], now: Date) {
+    const ms = now.getTime();
+    const rows = keys.map((k) => this.state(k, ms));
+    return { keys: rows.length, available: rows.filter((s) => s.dailyUntil <= ms && s.cooldownUntil <= ms && s.failures < VERIFY_LIMITS.keyFailures).length,
+      inFlight: rows.reduce((n, s) => n + s.inFlight, 0), calls: rows.reduce((n, s) => n + s.calls, 0), tokens: rows.reduce((n, s) => n + s.tokens, 0) };
+  }
+}
+export const defaultKeyPool = new GeminiKeyPool();
 
 const uuid = z.string().uuid();
 const num = z.number().finite();
@@ -208,8 +276,9 @@ export function buildGeminiBody(i: VerifyInputT) {
 export type VerifyDeps = {
   ledger: VerifyLedger;
   fetch: typeof fetch;
-  /** Uma única chave; nunca há rotação. */
+  /** Uma ou mais chaves do usuário (separadas por vírgula). Sem pool, vale só a primeira. */
   apiKey: () => Promise<string | undefined>;
+  keyPool?: GeminiKeyPool;
   allowList: string | undefined;
   /** Etapa 5 real: o dono liga a verificação nas próprias configurações (lidas no servidor) e o job não é piloto. */
   ownerEnabled?: () => Promise<boolean>;
@@ -228,10 +297,16 @@ export async function verifySceneMedia(deps: VerifyDeps, caller: VerifyCaller, r
   if ((await deps.productionOwner(i.production_id)) !== userId) return verifyError("forbidden");
   // Autorização só do servidor: lista explícita OU configuração guardada do dono. Nada enviado pelo agente libera.
   if (!verifyAuthorized(i.production_id, deps.allowList) && (await deps.ownerEnabled?.().catch(() => false)) !== true) return verifyError("not_authorized");
-  const key = (await deps.apiKey())?.split(/[\s,;]+/).find((k) => k.trim().length >= 10)?.trim();
-  if (!key) return verifyError("no_key");
+  const keys = parseGeminiKeys(await deps.apiKey());
+  if (keys.length === 0) return verifyError("no_key");
 
   const now = deps.now ?? (() => new Date());
+  const pool = deps.keyPool;
+  const picked: KeyPick = pool ? pool.pick(keys, now()) : { key: keys[0]!, id: keys[0]! };
+  // Todas as chaves em cota diária = suspenso até a renovação; só em espera por minuto = limite temporário, sem chamada.
+  if ("blocked" in picked) return picked.blocked === "daily" ? verifyError("circuit_open") : verifyError("rate_rpm", picked.retry_after_s);
+  const key = picked.key;
+  const giveBack = () => pool?.release(picked.id, now());
   const cand = await candidateKey(i);
   const estimate = VERIFY_LIMITS.tokensText + i.frames.length * VERIFY_LIMITS.tokensPerFrame;
   const check = (rows: LedgerRow[], own?: string): VerifyErrorCode | null => {
@@ -249,19 +324,22 @@ export async function verifySceneMedia(deps: VerifyDeps, caller: VerifyCaller, r
 
   let id: string | null = null;
   try {
-    if (await deps.ledger.dailyBlocked(userId, quotaDayStart(now()))) return verifyError("circuit_open");
+    // Uma chave só: o bloqueio diário persistente vale para o usuário. Várias chaves: cada uma tem a própria cota no pool.
+    if (keys.length === 1 && (await deps.ledger.dailyBlocked(userId, quotaDayStart(now())))) { giveBack(); return verifyError("circuit_open"); }
     const pre = check(await deps.ledger.rows(i.production_id));
-    if (pre) return verifyError(pre);
+    if (pre) { giveBack(); return verifyError(pre); }
     // Reserva ANTES da chamada e confere a própria posição: duas solicitações simultâneas não passam juntas.
     id = await deps.ledger.reserve({ userId, jobId: job.id, productionId: i.production_id, provider: `Gemini (${i.model})`, unit_name: tag(i.phase, cand, "pending") });
-    if (!id) return verifyError("ledger_unavailable");
+    if (!id) { giveBack(); return verifyError("ledger_unavailable"); }
     const post = check(await deps.ledger.rows(i.production_id), id);
     if (post) {
       await deps.ledger.remove(id);
+      giveBack();
       return verifyError(post);
     }
   } catch {
     if (id) await deps.ledger.remove(id).catch(() => {});
+    giveBack();
     return verifyError("ledger_unavailable"); // sem livro confiável não há chamada
   }
 
@@ -299,6 +377,7 @@ export async function verifySceneMedia(deps: VerifyDeps, caller: VerifyCaller, r
     const name = (e as { name?: string } | null)?.name;
     result = verifyError(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unavailable");
   }
+  pool?.record(picked.id, result.ok ? "ok" : result.error.code, tokens, now(), result.ok ? undefined : result.error.retry_after_s);
   // O registro guarda fase, candidato e resultado — nunca chave, imagem ou texto do provedor.
   await deps.ledger.settle(id, { units: tokens, unit_name: tag(i.phase, cand, result.ok ? "ok" : result.error.code) }).catch(() => {});
   return result;

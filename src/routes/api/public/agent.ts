@@ -166,6 +166,7 @@ export const Route = createFileRoute("/api/public/agent")({
                 ledger: vm.usageLedger(db),
                 fetch: (input, init) => fetch(input, init),
                 apiKey: async () => (await tasks.loadKeys(userId)).gemini ?? process.env["GEMINI_API_KEY"],
+                keyPool: vm.defaultKeyPool,
                 allowList: process.env[vm.VERIFY_ALLOW_ENV],
                 // Piloto controlado nunca chama IA por esta via; fora dele vale a configuração guardada do dono.
                 ownerEnabled: async () => (job.payload as Record<string, unknown> | null)?.["pilot_mode"] !== true && (await tasks.loadSettings(db, userId)).ai.verify_media === true,

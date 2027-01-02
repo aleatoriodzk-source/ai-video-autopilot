@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import temporal_verifier as tv
@@ -30,6 +31,9 @@ MAX_FRAME_BYTES = 200_000
 FRAME_WIDTH = 512
 # Bloqueios que não mudam dentro da mesma execução: depois de um deles o cliente para de chamar o servidor.
 HALT_CODES = {"not_authorized", "forbidden", "no_key", "auth", "quota_daily", "circuit_open", "budget_calls", "budget_tokens"}
+# Disjuntor local: falhas seguidas do provedor suspendem a verificação até o fim da execução (sem novas tentativas).
+UPSTREAM_CODES = {"unavailable", "timeout", "transport"}
+BREAKER_AFTER = 3
 _SUCCESS_KEYS = {"ok", "model", "prompt_version", "phase", "proposal", "usage", "latency_ms"}
 
 
@@ -100,6 +104,8 @@ class VerifyClient:
         self._flights: dict[str, _Flight] = {}
         self.http_calls = 0
         self.halted = None  # erro que vale para a execução inteira: nenhuma outra solicitação sai depois dele
+        self._upstream_fails = 0
+        self.stats = {"seconds": 0.0, "candidates": 0, "cache_hits": 0, "tokens_in": 0, "tokens_out": 0, "decisions": {}}
 
     # ---- transporte: uma tentativa, sem retry -------------------------------------------------
     def _http_post(self, payload):
@@ -202,6 +208,15 @@ class VerifyClient:
                    "window_s": [c["window"][0], c["window"][1]], "duration_s": c["duration_s"],
                    "prompt_version": PROMPT_VERSION, "model": c["model"], "request": c["request"], "dna": c["dna"], "frames": frames}
         ok, err = self._send(payload)
+        with self._lock:
+            if err and err.get("code") in UPSTREAM_CODES:
+                self._upstream_fails += 1
+                if self._upstream_fails >= BREAKER_AFTER and not self.halted:
+                    self.halted = _error("circuit_open_local", "upstream", "Gemini indisponível: verificação suspensa nesta execução")
+            elif not err:
+                self._upstream_fails = 0
+                self.stats["tokens_in"] += ok["usage"]["input_tokens"]
+                self.stats["tokens_out"] += ok["usage"]["output_tokens"]
         if err and err.get("code") in HALT_CODES:
             self.halted = {k: err.get(k) for k in ("code", "class", "message")}
         if err:
@@ -211,8 +226,20 @@ class VerifyClient:
         return {"proposal": ok["proposal"], "error": None, "cached": False, "http": True}
 
     # ---- candidato ----------------------------------------------------------------------------------
-    def verify_candidate(self, *, job_id, production_id, scene_idx, media_path, media_sha256, window, duration_s,
-                         request, dna=None, model=MODEL):
+    def verify_candidate(self, **kw):
+        """Mesma decisão de _verify, com a medição do tempo gasto, das decisões e dos acertos de cache."""
+        t0 = time.monotonic()
+        out = self._verify(**kw)
+        with self._lock:
+            st = self.stats
+            st["seconds"] += time.monotonic() - t0
+            st["candidates"] += 1
+            st["cache_hits"] += 1 if out.get("cached") and not out.get("http_calls") else 0
+            st["decisions"][out["decision"]] = st["decisions"].get(out["decision"], 0) + 1
+        return out
+
+    def _verify(self, *, job_id, production_id, scene_idx, media_path, media_sha256, window, duration_s,
+                request, dna=None, model=MODEL):
         """Decisão final: APPROVED, REJECTED ou NEEDS_REVIEW (NEEDS_MORE_ANALYSIS sem orçamento vira revisão)."""
         out = {"decision": "NEEDS_REVIEW", "confidence": "low", "notes": [], "evidence": None, "dimensions": None, "coverage": None,
                "phases": [], "http_calls": 0, "cached": False, "error": None, "model": model, "prompt_version": PROMPT_VERSION,

@@ -59,6 +59,18 @@ function Config() {
     qc.invalidateQueries({ queryKey: ["user-settings"] });
   }
 
+  async function toggleVerify(on: boolean) {
+    setBusy("verify_media");
+    try {
+      const { data: u } = await supabase.auth.getUser();
+      const data = { ...(settings as object), ai: { ...s.ai, verify_media: on } };
+      const { error } = await supabase.from("user_settings").upsert({ user_id: u.user!.id, data: data as never });
+      if (error) { toast.error(error.message); return; }
+      toast.success(on ? "Verificação das mídias pelo Gemini ligada" : "Verificação das mídias pelo Gemini desligada");
+      qc.invalidateQueries({ queryKey: ["user-settings"] });
+    } finally { setBusy(null); }
+  }
+
   async function act(id: string, fn: () => Promise<{ ok: boolean; error?: string }>, ok: string) {
     setBusy(id);
     try {
@@ -78,6 +90,19 @@ function Config() {
           {CHOICES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
         </select>
         <p className="text-xs text-muted-foreground">Você também pode escolher outra IA em cada produção.</p>
+      </div>
+
+      <div className="panel grid grid-cols-[minmax(0,1fr)_auto] items-start gap-4 p-4">
+        <div className="min-w-0 space-y-1">
+          <div className="text-sm font-medium">Conferir as mídias com o Gemini (Etapa 5)</div>
+          <p className="text-xs text-muted-foreground">Antes de aprovar um vídeo, o Gemini confere se ele mostra o que a cena pede. Se reprovar, o agente busca outro vídeo (até 3 por cena). Se nenhum passar ou o Gemini falhar, a cena fica para você revisar. Suas escolhas manuais nunca são trocadas.</p>
+          <p className="text-[11px] text-muted-foreground">Limites: 2 chamadas por vídeo, 30 chamadas e 400 mil tokens por produção. Vale a partir da próxima produção iniciada.</p>
+        </div>
+        <button type="button" role="switch" aria-checked={s.ai.verify_media} aria-label="Conferir as mídias com o Gemini" disabled={busy === "verify_media" || settings === undefined}
+          onClick={() => toggleVerify(!s.ai.verify_media)}
+          className={"relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-border transition-colors disabled:opacity-50 " + (s.ai.verify_media ? "bg-primary" : "bg-muted")}>
+          <span className={"inline-block h-4 w-4 rounded-full bg-background shadow-sm transition-transform " + (s.ai.verify_media ? "translate-x-6" : "translate-x-1")} />
+        </button>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
